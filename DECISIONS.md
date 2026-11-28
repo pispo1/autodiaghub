@@ -40,6 +40,10 @@ Keep discovery and reads independent of clearing. The clear action names the det
 
 Show the diagnostic CAN pins for the selected vehicle and variant, with a source link. Label architecture-level wiring when there is no exact variant reference. Keep historical pin labels in saved scans and limit their comparisons to matching labels.
 
+## D-008. Add Web Serial for desktop adapters
+
+Show **Connect via serial** when the browser exposes Web Serial. This supports paired Bluetooth Classic SPP adapters and USB serial ELM327 adapters through the browser’s port picker. Both transports use the same command framing and diagnostic operations, and the trace records the transport and serial baud rate. [Chrome Bluetooth Classic support](https://developer.chrome.com/blog/serial-over-bluetooth/)
+
 ## Open decisions
 
 | Decision | Information needed |

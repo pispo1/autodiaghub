@@ -10,6 +10,8 @@
 - [x] Implement ELM327 Health and the first generic stored-code read. Exercise both with synthetic replies.
 - [x] Display the reported firmware number, supply voltage, protocol code, and actual PID `$00` response in the health check.
 - [ ] Run a read on the parked C4 Picasso, repeat it offline, and document the setup and testing results in the [README](README.md).
+- [x] Add desktop Web Serial and exercise serial diagnostics and cleanup with simulated streams.
+- [ ] Verify connection, unplugging, and reopening with physical Bluetooth Classic and USB serial ELM327 adapters in desktop Chrome.
 
 ## General OBD-II and PSA diagnostics
 

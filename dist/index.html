@@ -24,7 +24,8 @@
         <p id="vehicle-status" class="read-status" role="status" hidden>Vehicle reply not yet checked</p>
       </div>
       <div class="actions">
-        <button id="connect" class="primary" type="button">Connect adapter</button>
+        <button id="connect" class="primary" type="button">Connect via Bluetooth LE</button>
+        <button id="connect-serial" type="button" hidden>Connect via serial</button>
         <button id="disconnect" type="button" hidden>Disconnect</button>
       </div>
       <p id="connection-help">Open in Bluefy on your iPhone. Plug in the BLE adapter and switch on the ignition while parked.</p>
@@ -47,6 +48,11 @@
         <label for="service">BLE service UUID</label>
         <input id="service" type="text" placeholder="Automatic when blank" autocapitalize="off" autocomplete="off" spellcheck="false" aria-describedby="uuid-help">
         <p id="uuid-help">Enter your adapter’s documented service UUID if automatic detection fails.</p>
+        <div id="serial-settings" hidden>
+          <label for="serial-baud">Serial baud rate</label>
+          <input id="serial-baud" type="number" min="1" step="1" inputmode="numeric" value="38400" aria-describedby="serial-baud-help">
+          <p id="serial-baud-help">Use the baud rate documented for your adapter.</p>
+        </div>
       </details>
     </section>
     <details class="panel reading-history" id="obd-section">

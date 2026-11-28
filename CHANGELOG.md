@@ -20,6 +20,7 @@
 - ECU identification reads and expandable explanations of PSA responses in live and saved readings.
 - Sticky parameter controls, connection-aware reading timestamps, ECU scan filters and retry, and date-grouped history with raw reply copying.
 - Session-wide JSON downloads with timestamped commands, responses, and errors across all diagnostic screens.
+- Desktop Web Serial connections for Bluetooth Classic SPP and USB serial ELM327 adapters, with a configurable baud rate.
 
 ### Changed
 

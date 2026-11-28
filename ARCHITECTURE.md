@@ -1,17 +1,18 @@
 # Architecture
 
-The prototype is a static web app loaded over HTTPS in Bluefy on the iPhone. The page handles the Bluetooth connection and decodes diagnostic results locally. A service worker caches the app for offline reopening. [Service worker guide](https://developer.mozilla.org/en-US/docs/Web/API/Service_Worker_API/Using_Service_Workers)
+AutoDiagHub is a static web app served over HTTPS. It connects to an adapter using Web Bluetooth in Bluefy or Web Serial in supported desktop browsers and decodes diagnostic results locally. A service worker caches the app for offline reopening. [Service worker guide](https://developer.mozilla.org/en-US/docs/Web/API/Service_Worker_API/Using_Service_Workers)
 
 ## Proposed data flow
 
 ```mermaid
 flowchart LR
-    A[Web app in Bluefy] <-->|Web Bluetooth| B[ELM327-compatible BLE adapter]
+    A[Offline web app] <-->|Web Bluetooth or Web Serial| B[ELM327-compatible adapter]
     B <-->|OBD-II| C[Citroën C4 Picasso]
 ```
 
 - A user-initiated connection opens the adapter's BLE GATT service. Use the service and characteristic UUIDs for the exact adapter model, then confirm they work in Bluefy. [Web Bluetooth documentation](https://developer.mozilla.org/en-US/docs/Web/API/Web_Bluetooth_API)
-- The three sections share a single adapter connection. Serialize requests so replies from health checks, generic diagnostics, and PSA diagnostics can be matched to the correct request. Parse replies independently of BLE so the diagnostic layer can be tested with synthetic responses.
+- The desktop serial route opens a user-selected paired Bluetooth Classic SPP or wired serial port. BLE and serial share the ELM327 command session, including reply framing, timeouts, and partial-response handling. The serial route cancels and releases the read stream and releases the write lock before closing the port. [Chrome Web Serial guide](https://developer.chrome.com/docs/capabilities/serial)
+- The three sections share a single adapter connection. Serialize requests so replies from health checks, generic diagnostics, and PSA diagnostics can be matched to the correct request. Parse replies independently of transport so the diagnostic layer can be tested with synthetic responses.
 - The adapter command wrapper captures a session-wide trace with timestamps. Session exports include operation boundaries, available PSA context, and interrupted replies. The browser checkpoints the latest trace after operations and on disconnect or page exit. Per-reading exports keep their own scope.
 - All runtime assets are packaged with the app. The service worker caches them after the first HTTPS visit. The diagnostic session needs no backend or external requests. Verify offline reopening in Bluefy itself.
 

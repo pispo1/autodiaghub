@@ -4,6 +4,7 @@ import { chooseAdapter, openAdapter } from '../dist/ble.mjs';
 import { decodeMode03, readAdapterHealth, readVehicleHealth } from '../dist/obd.mjs';
 import { readGeneralOBD } from '../dist/modes.mjs';
 import { traceSession } from '../dist/history.mjs';
+import { openSerialAdapter } from '../dist/serial.mjs';
 
 test('decodes legacy, CAN, multiline CAN, and empty replies', () => {
   assert.deepEqual(decodeMode03('03\r43 01 33 00 00 00 00', '3'), ['P0133']);
@@ -130,4 +131,73 @@ test('rejects an in-flight command on disconnection and after a timeout', async 
   assert.ok(Date.parse(timedOutSession.exchanges[0].finishedAt) >= Date.parse(timedOutSession.exchanges[0].startedAt));
   assert.equal(timedOut.device.gatt.connected, false);
   await assert.rejects(timedOutSession.command('ATI'), /disconnected/);
+});
+
+function mockSerialAdapter(replies, info = {}) {
+  const port = new EventTarget();
+  const commands = [];
+  port.getInfo = () => info;
+  port.open = async ({ baudRate }) => {
+    assert.equal(port.readable, undefined);
+    port.baudRate = baudRate;
+    let incoming;
+    port.readable = new ReadableStream({ start(controller) { incoming = controller; } });
+    port.writable = new WritableStream({
+      write(bytes) {
+        const command = new TextDecoder().decode(bytes);
+        assert.ok(command.endsWith('\r'));
+        commands.push(command.slice(0, -1));
+        for (const reply of replies[command.slice(0, -1)] || []) {
+          incoming.enqueue(new TextEncoder().encode(reply));
+        }
+      },
+    });
+  };
+  port.close = async () => {
+    assert.equal(port.readable.locked, false);
+    assert.equal(port.writable.locked, false);
+    port.readable = port.writable = undefined;
+  };
+  return { commands, port, serial: { async requestPort() { return port; } } };
+}
+
+test('reads health and stored codes through a paired serial port and releases it for reconnecting', async () => {
+  const settings = Object.fromEntries(['ATD', 'ATM0', 'ATE0', 'ATH0', 'ATCAF1', 'ATTP0'].map(command => [command, ['OK\r>']]));
+  const { serial, port, commands } = mockSerialAdapter({
+    ...settings,
+    ATI: ['ELM', '327 v1.5\r', '>'],
+    ATRV: ['12.6V\r>'],
+    '03': ['43 01 ', '01 33\r>'],
+    ATDPN: ['A6\r>'],
+    ATDP: ['AUTO, ISO 15765-4 (CAN 11/500)\r>'],
+  }, { bluetoothServiceClassId: 0x1101 });
+  const session = await openSerialAdapter(serial, 38400);
+  try {
+    assert.match(session.name, /Bluetooth Classic/);
+    assert.equal(port.baudRate, 38400);
+    assert.equal((await readAdapterHealth(session)).version, '1.5');
+    assert.deepEqual((await readGeneralOBD(session, { modeId: '03' })).codes, ['P0133']);
+  } finally {
+    await session.close();
+  }
+  assert.equal(port.readable, undefined);
+  assert.ok(commands.includes('03'));
+  const again = await openSerialAdapter(serial, 115200);
+  assert.equal(port.baudRate, 115200);
+  await again.close();
+});
+
+test('rejects an interrupted serial request with its partial response and releases the port', async () => {
+  const { serial, port, commands } = mockSerialAdapter({ ATI: ['ELM327'] }, { usbVendorId: 0x0403 });
+  await assert.rejects(openSerialAdapter(serial, NaN), /baud rate/);
+  let disconnected;
+  const session = await openSerialAdapter(serial, 9600, (_session, error) => { disconnected = error; });
+  const pending = assert.rejects(session.command('ATI'), { message: /Serial adapter disconnected/, partialResponse: 'ELM327' });
+  await assert.rejects(session.command('ATRV'), /busy/);
+  port.dispatchEvent(new Event('disconnect'));
+  await pending;
+  await session.close();
+  assert.equal(port.readable, undefined);
+  assert.equal(disconnected.partialResponse, 'ELM327');
+  assert.deepEqual(commands, ['ATI']);
 });

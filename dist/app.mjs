@@ -1,4 +1,5 @@
 import { chooseAdapter, openAdapter } from './ble.mjs';
+import { openSerialAdapter } from './serial.mjs';
 import { readAdapterHealth, readVehicleHealth } from './obd.mjs';
 import { identifierName, modes, readGeneralOBD } from './modes.mjs';
 import { compareScans, deleteReading, listReadings, makeReading, rawExchangeFile, saveReading,
@@ -8,12 +9,14 @@ import { createSessionTrace, readSessionTrace, saveSessionTrace, sessionTraceFil
 
 const element = (id) => document.getElementById(id);
 const connect = element('connect');
+const connectSerial = element('connect-serial');
 const disconnect = element('disconnect');
 const health = element('health');
 const scan = element('scan');
 const discover = element('discover');
 const readAll = element('read-all');
 const service = element('service');
+const serialBaud = element('serial-baud');
 const codes = element('codes');
 const values = element('obd-values');
 const modePicker = element('obd-mode');
@@ -46,9 +49,11 @@ for (let slot = 0; slot < 8; slot++) {
   sensor.add(new Option('Slot ' + (slot + 1) + ' ($' + mask + ')', mask));
 }
 
-const canConnect = Boolean(globalThis.isSecureContext && navigator.bluetooth?.requestDevice);
+const canConnectBle = Boolean(globalThis.isSecureContext && navigator.bluetooth?.requestDevice);
+const canConnectSerial = Boolean(globalThis.isSecureContext && navigator.serial?.requestPort);
 let session;
 let busy = false;
+let closing = false;
 let pendingReading;
 let savedReadings = [];
 let selectedHistoryKey;
@@ -110,13 +115,15 @@ function persistSessionTrace(trace = latestSessionTrace) {
 }
 
 function renderControls() {
-  connect.hidden = Boolean(session);
-  connect.disabled = busy || !canConnect;
-  service.disabled = busy || Boolean(session);
+  connect.hidden = Boolean(session) || (!canConnectBle && canConnectSerial);
+  connect.disabled = busy || closing || !canConnectBle;
+  connectSerial.hidden = Boolean(session) || !canConnectSerial;
+  connectSerial.disabled = busy || closing || !canConnectSerial;
+  service.disabled = serialBaud.disabled = busy || closing || Boolean(session);
   disconnect.hidden = !session;
   element('vehicle-status').hidden = !session;
   health.disabled = busy || !session;
-  refreshButton.disabled = busy || !offlineRegistration;
+  refreshButton.disabled = busy || closing || !offlineRegistration;
   renderSessionTrace();
   const mode = currentMode();
   scan.disabled = busy || !session || mode.infoOnly;
@@ -185,6 +192,11 @@ function showDisconnected(endedSession, error) {
   latestSessionTrace.endedAt = new Date().toISOString();
   latestSessionTrace.endReason = error?.message || 'Disconnected by user';
   session = undefined;
+  closing = true;
+  endedSession.close().finally(() => {
+    closing = false;
+    renderControls();
+  });
   persistSessionTrace();
   resetReadings();
   psaView.disconnectSession();
@@ -262,20 +274,34 @@ async function checkHealth(includeVehicle) {
   });
 }
 
-connect.addEventListener('click', async () => {
-  if (busy || session) return;
+async function connectAdapter(transport) {
+  if (busy || closing || session) return;
+  const serial = transport === 'serial';
+  const baudRate = serialBaud.valueAsNumber;
   busy = true;
   renderControls();
-  status('connection-status', 'Select your ELM327 adapter…');
+  status('connection-status', serial ? 'Select your adapter’s serial port…' : 'Select your ELM327 adapter…');
   try {
-    const selected = await chooseAdapter(navigator.bluetooth, service.value.trim());
-    status('connection-status', 'Connecting to the adapter…');
     let traced;
-    const adapter = await openAdapter(selected, (_ended, error) => {
+    const onDisconnect = (_ended, error) => {
       if (traced) showDisconnected(traced, error);
-    });
+    };
+    let adapter;
+    if (serial) {
+      adapter = await openSerialAdapter(navigator.serial, baudRate, onDisconnect);
+    } else {
+      const selected = await chooseAdapter(navigator.bluetooth, service.value.trim());
+      status('connection-status', 'Connecting to the adapter…');
+      adapter = await openAdapter(selected, onDisconnect);
+    }
+    if (adapter.closed) {
+      await adapter.close();
+      throw new Error('Adapter disconnected during setup.');
+    }
     traced = traceSession(adapter, { timestamped: true });
     latestSessionTrace = createSessionTrace(adapter.name, traced.exchanges);
+    latestSessionTrace.transport = transport;
+    if (serial) latestSessionTrace.baudRate = baudRate;
     traceStorageFailed = false;
     session = traced;
     status('connection-status', 'Adapter connected · ' + adapter.name, 'ready');
@@ -284,22 +310,22 @@ connect.addEventListener('click', async () => {
     showScanPrompt();
   } catch (error) {
     if (error.name === 'NotFoundError') {
-      status('connection-status', 'No adapter selected or found.');
+      status('connection-status', serial ? 'No serial port selected or found.' : 'No adapter selected or found.');
     } else {
-      status('connection-status', error.message || 'Bluetooth connection failed.', 'error');
+      status('connection-status', error.message || 'Could not connect to the adapter.', 'error');
     }
   } finally {
     busy = false;
     renderControls();
   }
   await checkHealth(false);
-});
+}
+
+connect.addEventListener('click', () => connectAdapter('ble'));
+connectSerial.addEventListener('click', () => connectAdapter('serial'));
 
 disconnect.addEventListener('click', () => {
-  const active = session;
-  if (!active) return;
-  active.close();
-  showDisconnected(active);
+  if (session) showDisconnected(session);
 });
 
 health.addEventListener('click', () => checkHealth(true));
@@ -708,10 +734,15 @@ loadHistory();
 restoreSessionTrace();
 psaView = mountPsaView({ element, status, renderValues, runOperation, persistReading, downloadFile, reportVehicleReply, renderReadTime });
 
-if (!canConnect) {
+element('serial-settings').hidden = !canConnectSerial;
+if (canConnectSerial) {
+  connectSerial.classList.toggle('primary', !canConnectBle);
+  element('connection-help').textContent = 'For Bluetooth Classic, pair the adapter in your computer’s settings first. For USB, plug it in before choosing its serial port.';
+}
+if (!canConnectBle && !canConnectSerial) {
   status('connection-status', globalThis.isSecureContext ?
-    'Web Bluetooth unavailable. Open this page in Bluefy on your iPhone.' :
-    'Bluetooth requires HTTPS or a trusted local address.', 'error');
+    'Open in Bluefy for Bluetooth LE on iPhone or desktop Chrome for serial.' :
+    'Adapter connections require HTTPS or a trusted local address.', 'error');
 }
 showMode();
 

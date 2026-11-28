@@ -38,7 +38,12 @@ Use **Save scan** to keep the vehicle profile, adapter firmware, scan progress a
 
 The [bundled PSA-RE catalog](dist/psa/NOTICE.txt) is generated with [`scripts/build-psa-catalog.rb`](scripts/build-psa-catalog.rb) from the [pinned PSA-RE revision](https://github.com/prototux/PSA-RE/tree/67f7581e7622410efdbb29c7eda3b86982b9b450). To regenerate it, pass the local PSA-RE checkout and its full revision to the script.
 
-Bluefy connects to Bluetooth Low Energy (BLE) peripherals using Web Bluetooth. The ELM327 adapter must expose a compatible BLE GATT interface. A Bluetooth Classic-only adapter is incompatible with this connection path. [Bluefy documentation](https://bluefy.app/)
+### Connect an adapter
+
+- On **iPhone**, open AutoDiagHub in Bluefy, tap **Connect via Bluetooth LE**, and select an ELM327 adapter that exposes a compatible BLE GATT interface. [Bluefy documentation](https://bluefy.app/)
+- In **desktop Chrome**, pair a Bluetooth Classic SPP adapter in your computer’s Bluetooth settings or plug in a USB serial ELM327 adapter. Tap **Connect via serial** and choose the adapter’s port. The default baud rate is **38400**. If your adapter specifies a different rate, set it under **ELM327 Health and settings** before connecting. [Chrome Bluetooth Classic support](https://developer.chrome.com/blog/serial-over-bluetooth/) · [Chrome Web Serial guide](https://developer.chrome.com/docs/capabilities/serial)
+
+Both connection options work with ELM327 Health, General OBD-II, PSA Diagnostics, and session trace exports. Physical serial adapter testing is pending.
 
 ### Run locally
 
