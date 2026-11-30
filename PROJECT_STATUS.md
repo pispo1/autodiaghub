@@ -6,6 +6,8 @@
 
 - [ ] Identify the ELM327 adapter model and confirm it exposes BLE. Record the C4 Picasso model year and engine, and the iOS and Bluefy versions used for testing.
 - [ ] Verify that a minimal HTTPS page can connect to the adapter from Bluefy. Confirm the adapter's GATT service and its command and response characteristics.
+- [x] Simulate automatic iCar Pro 2S discovery and verify adapter health reads when the service exposes extra BLE characteristics.
+- [ ] Confirm iCar Pro 2S automatic detection and adapter health reads on the iPhone in Bluefy.
 - [ ] Verify that the same page can be closed and reopened in Bluefy with Wi-Fi and cellular data disabled and Bluetooth still enabled after initial setup.
 - [x] Implement ELM327 Health and the first generic stored-code read. Exercise both with synthetic replies.
 - [x] Display the reported firmware number, supply voltage, protocol code, and actual PID `$00` response in the health check.

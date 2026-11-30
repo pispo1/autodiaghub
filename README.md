@@ -40,7 +40,7 @@ The [bundled PSA-RE catalog](dist/psa/NOTICE.txt) is generated with [`scripts/bu
 
 ### Connect an adapter
 
-- On **iPhone**, open AutoDiagHub in Bluefy, tap **Connect via Bluetooth LE**, and select an ELM327 adapter that exposes a compatible BLE GATT interface. [Bluefy documentation](https://bluefy.app/)
+- On **iPhone**, open AutoDiagHub in Bluefy, tap **Connect via Bluetooth LE**, and select an ELM327 adapter that exposes a compatible BLE GATT interface. The Vgate iCar Pro 2S appears as **IOS-Vlink**. Leave **BLE service UUID** blank to use automatic detection. [Bluefy documentation](https://bluefy.app/) · [iCar Pro 2S GATT report](https://github.com/dala318/obd2_ble/issues/23)
 - In **desktop Chrome**, pair a Bluetooth Classic SPP adapter in your computer’s Bluetooth settings or plug in a USB serial ELM327 adapter. Tap **Connect via serial** and choose the adapter’s port. The default baud rate is **38400**. If your adapter specifies a different rate, set it under **ELM327 Health and settings** before connecting. [Chrome Bluetooth Classic support](https://developer.chrome.com/blog/serial-over-bluetooth/) · [Chrome Web Serial guide](https://developer.chrome.com/docs/capabilities/serial)
 
 Both connection options work with ELM327 Health, General OBD-II, PSA Diagnostics, and session trace exports. Physical serial adapter testing is pending.
@@ -66,7 +66,7 @@ In Bluefy, tap **Refresh app** beside **App cached** while online to download th
 ### Test on the iPhone
 
 1. Serve the contents of `dist/` from an HTTPS URL reachable by the iPhone and open it in Bluefy. The app is ready for an offline test once it shows **App cached**.
-2. With the car parked and the ignition on, connect the adapter. Automatic detection tries BLE service UUIDs `FFF0`, `FFE0`, and Nordic UART. If necessary, enter the adapter's documented service UUID under **Adapter settings**. The service must expose an identifiable command writer and response notifier.
+2. With the car parked and the ignition on, connect the adapter. Automatic detection tries BLE service UUIDs `18F0`, `FFF0`, `FFE0`, and Nordic UART. If necessary, enter the adapter's documented service UUID under **ELM327 Health and settings**. The service must expose an identifiable command writer and response notifier.
 3. Under **ELM327 Health and settings**, tap **Check generic OBD-II** to see the reported firmware version, identification reply, supply voltage, active protocol and protocol code, and the raw OBD-II PID `$00` reply. Then open **General OBD-II**, select **$03 · Stored trouble codes**, and tap **Read stored codes**.
 4. Close the page, disable Wi-Fi and cellular data, leave Bluetooth enabled, and reopen the same URL in Bluefy. Reconnect and repeat the read.
 

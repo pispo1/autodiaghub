@@ -6,6 +6,8 @@
 
 Bluefy gives a web page access to BLE peripherals. Confirm that the specific ELM327 adapter exposes a usable GATT interface before building the diagnostic workflow. [Bluefy documentation](https://bluefy.app/)
 
+Match the iCar Pro 2S command and response UUIDs on service `18F0` so discovery can select the diagnostic channel when the service exposes additional characteristics. Bluefy testing is pending. [iCar Pro 2S GATT report](https://github.com/dala318/obd2_ble/issues/23)
+
 ## D-002. Keep the app and diagnostic processing local
 
 **Status** · Project direction. Offline reopening pending verification.

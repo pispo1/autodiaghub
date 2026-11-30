@@ -32,3 +32,7 @@
 - Documented Stethos as the project's starting point and an optional reference.
 - Identified PSA-RE as the reference for PSA-specific messages and ECU diagnostic data.
 - Defined the three app sections and the requirements for generic mode reporting, PSA ECU discovery, parameter reads, and confirmed per-ECU DTC clearing.
+
+### Fixed
+
+- Automatically select the Vgate iCar Pro 2S BLE command and response characteristics when its service exposes extra channels.

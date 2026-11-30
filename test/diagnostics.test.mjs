@@ -93,6 +93,50 @@ test('reads health and stored codes through a mock GATT channel with fragmented 
   }
 });
 
+test('automatically selects the iCar Pro 2S command and response pair with extra BLE characteristics', async (t) => {
+  const serviceUuid = '000018f0-0000-1000-8000-00805f9b34fb';
+  const reader = new EventTarget();
+  reader.uuid = '00002af0-0000-1000-8000-00805f9b34fb';
+  reader.properties = { notify: true };
+  reader.startNotifications = async () => {};
+  const commands = [];
+  const replies = { ATI: 'ELM327 v2.3\r>', ATRV: '12.6V\r>' };
+  const writer = {
+    uuid: '00002af1-0000-1000-8000-00805f9b34fb',
+    properties: { read: true, write: true },
+    async writeValueWithResponse(data) {
+      const command = new TextDecoder().decode(data).trim();
+      commands.push(command);
+      assert.ok(Object.hasOwn(replies, command));
+      reader.value = new DataView(new TextEncoder().encode(replies[command]).buffer);
+      reader.dispatchEvent(new Event('characteristicvaluechanged'));
+    },
+  };
+  const device = new EventTarget();
+  device.gatt = {
+    connected: false,
+    async connect() { this.connected = true; return this; },
+    async getPrimaryService(uuid) {
+      if (uuid !== serviceUuid) throw new DOMException('Service not found', 'NotFoundError');
+      const extra = { uuid: 'bef8d6c9-9c21-4c9e-b632-bd58c1009f9f', properties: { write: true, notify: true } };
+      return { getCharacteristics: async () => [extra, reader, writer] };
+    },
+    disconnect() { this.connected = false; },
+  };
+  const selected = await chooseAdapter({
+    async requestDevice({ optionalServices }) {
+      assert.ok(optionalServices.includes(serviceUuid));
+      return device;
+    },
+  });
+  const session = await openAdapter(selected);
+  t.after(() => session.close());
+  assert.deepEqual(await readAdapterHealth(session), {
+    version: '2.3', identification: 'ELM327 V2.3', voltage: '12.6 V',
+  });
+  assert.deepEqual(commands, ['ATI', 'ATRV']);
+});
+
 test('shows reported values and keeps a test acknowledgement separate from a firmware version', async () => {
   const replies = { ATI: 'ATI\rTEST OK', ATRV: 'ATRV\rOK\r12,8 v' };
   const adapter = { async command(command) { return replies[command]; } };

@@ -10,7 +10,14 @@ export const serviceUuid = (input) => {
   throw new Error('Enter a valid 16-bit, 32-bit, or 128-bit BLE service UUID.');
 };
 
+const iCarPro2S = {
+  service: serviceUuid('18f0'),
+  writer: serviceUuid('2af1'),
+  reader: serviceUuid('2af0'),
+};
+
 const commonServices = [
+  iCarPro2S.service,
   serviceUuid('fff0'),
   serviceUuid('ffe0'),
   '6e400001-b5a3-f393-e0a9-e50e24dcca9e',
@@ -36,6 +43,11 @@ async function findChannel(server, services) {
       properties.write || properties.writeWithoutResponse);
     const readers = characteristics.filter(({ properties }) =>
       properties.notify || properties.indicate);
+    if (uuid === iCarPro2S.service) {
+      const writer = writers.find((candidate) => candidate.uuid === iCarPro2S.writer);
+      const reader = readers.find((candidate) => candidate.uuid === iCarPro2S.reader);
+      if (writer && reader) return { writer, reader };
+    }
     if (writers.length === 1 && readers.length === 1) {
       return { writer: writers[0], reader: readers[0] };
     }
