@@ -139,6 +139,13 @@ def build_variant(root, architectures, models, version, id, label, scan_enabled)
       next unless path
 
       models[path] ||= model_for(File.join(root, path), addresses)
+      if models[path] && models[path][:protocol] == 'KWP-PSA2000'
+        networks = network_nodes.keys.select { |network| network_nodes[network].include?(node) }
+        session = networks == ['HS'] ? 'IS' : 'HAB'
+        previous = models[path][:kwpSession]
+        abort "Conflicting KWP session for #{path}" if previous && previous != session
+        models[path][:kwpSession] = session
+      end
       { name: name, key: path } if models[path]
     end.compact
     {

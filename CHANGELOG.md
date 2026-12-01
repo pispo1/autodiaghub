@@ -35,4 +35,7 @@
 
 ### Fixed
 
+- Open documented HAB or IS sessions before PSA KWP scans, identification, parameter reads, DTC reads, and confirmed clears. Recognize positive session replies when identification is unsupported, maintain sessions between requests, and close them afterward.
+- Explain separate B78 scans on IS pins 6/14 and diagnostic HAB pins 3/8 with single-channel adapters, and label session replies separately from identification.
+
 - Automatically select the Vgate iCar Pro 2S BLE command and response characteristics when its service exposes extra channels.

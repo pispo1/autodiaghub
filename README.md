@@ -30,6 +30,10 @@ In **Saved readings**, select a new OBD-II reading or PSA ECU snapshot and tap *
 4. Tap **Save ECU snapshot** to keep the results with the vehicle, variant, and ECU model. Find them offline under **Saved readings → PSA ECU snapshots**.
 5. After a successful DTC read, select **Clear ECU DTCs** if the selected model documents clearing. The confirmation names the ECU and explains which data may be erased. The app sends one clear request and rereads that ECU to report the result.
 
+For B78 with a single-channel adapter, use separate physical passes for CAN IS on pins **6 & 14** (powertrain/chassis, including BVA and DAE) and CAN-DIAG HAB on pins **3 & 8** (BSI gateway and comfort ECUs). Reconnect through the appropriate adapter cable for each pass. The app cannot switch pins, and gateway reachability varies; confirm the wiring for the exact variant. Save each scan separately.
+
+Bundled PSA KWP models now open their documented diagnostic dialogue before scanning or reading: HAB uses `10C0`, IS uses `81`. A positive session reply counts as an ECU response even if `2180` is unsupported; the ECU model remains unconfirmed. The app maintains the session between reads when needed and closes it afterward. The pinned B78 definitions classify BSM_2010, COM2008P (HDC), FMUX, and AAS_UDS as UDS, so this KWP fix does not change their probes. Variable-DLC and manual-framing fallback remain deferred pending adapter verification.
+
 ECU fault freeze-frame reads and hardware verification of per-ECU DTC operations are pending.
 
 When a responding ECU has documented identification fields, tap **Identify ECU** to read the available part numbers, supplier, and software references. The response header shows the CAN route and labels the model as unconfirmed. Expand a reading’s response details to see the request, reassembled payload, and how the app decoded the fields. New ECU snapshots keep these details available offline.
