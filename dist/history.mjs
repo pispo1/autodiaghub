@@ -5,9 +5,9 @@ const codePattern = /^[PCBU][0-3][0-9A-F]{3}$/;
 const modesWithIds = ['01', '02', '05', '06', '09'];
 const codeModes = ['03', '07', '0A'];
 export const scanStateLabels = {
-  detected: 'Identification reply',
-  rejected: 'ECU replied · identification rejected',
-  invalid: 'Invalid identification reply',
+  detected: 'ECU responded',
+  rejected: 'ECU replied · diagnostic request rejected',
+  invalid: 'Invalid ECU reply',
   'no-reply': 'No matching reply',
 };
 
@@ -79,9 +79,9 @@ export function makePsaScan(details) {
 }
 
 export function scanSummary(scan) {
-  const identified = scan.ecus.filter(({ state }) => state === 'detected').length;
-  const responded = identified + scan.ecus.filter(({ state }) => state === 'rejected').length;
-  return scan.ecus.length + ' of ' + scan.total + ' checked · ' + responded + ' responded · ' + identified + ' identified';
+  const confirmed = scan.ecus.filter(({ state }) => state === 'detected').length;
+  const responded = confirmed + scan.ecus.filter(({ state }) => state === 'rejected').length;
+  return scan.ecus.length + ' of ' + scan.total + ' checked · ' + responded + ' responded · ' + confirmed + ' confirmed responders';
 }
 
 export function scanRows(scan) {

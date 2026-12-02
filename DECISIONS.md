@@ -54,6 +54,18 @@ Show the diagnostic CAN pins for the selected vehicle and variant, with a source
 
 Show **Connect via serial** when the browser exposes Web Serial. This supports paired Bluetooth Classic SPP adapters and USB serial ELM327 adapters through the browser’s port picker. Both transports use the same command framing and diagnostic operations, and the trace records the transport and serial baud rate. [Chrome Bluetooth Classic support](https://developer.chrome.com/blog/serial-over-bluetooth/)
 
+## D-009. Open documented PSA KWP sessions before reading
+
+**Status** · Implemented and exercised with synthetic replies. Target-device validation is pending.
+
+The pinned PSA-RE `diag/protocols/KWP-PSA2000.yml` documents cabin session start/end as `10C0` / `1081`, CAN IS start/stop as `81` / `82`, and single-byte `3E` tester present. Bundle a `kwpSession` classification with each KWP model from its vehicle network membership: exclusively HS models use IS; cabin/gateway models use HAB. Reject conflicting classifications during generation. Do not select a session by CAN identifier or try the other network's command as a fallback.
+
+Every KWP scan probe, parameter batch, DTC read, and confirmed clear opens its session and validates the physically addressed positive reply first. Session start counts as an address response even when identification is unsupported; it does not confirm the model. Close an opened session before changing target or restoring generic OBD settings. Keep-alives run between requests after 900 ms idle, never concurrently with an outstanding reply. Long ECU replies and session timing still need hardware testing.
+
+The catalog remains pinned to `67f7581e7622410efdbb29c7eda3b86982b9b450`. This revision describes the B78 BSM_2010, COM2008P, FMUX, and AAS_UDS models as UDS, so they do not receive KWP handshakes. A different protocol for the actual modules requires exact ECU evidence and revised definitions. Defer variable-DLC/manual ISO-TP fallback until verified against the iCar Pro 2S; do not silently change framing across an entire scan.
+
+B78 connector guidance describes separate IS (6/14) and diagnostic HAB (3/8) passes with a single-channel adapter and notes variable gateway reachability. This is guidance, not a software pin switch or verified reachability map. Saved scan format and comparisons remain unchanged; automatic merging of passes is not implemented.
+
 ## Open decisions
 
 | Decision | Information needed |

@@ -124,16 +124,10 @@ def model_for(directory, source, addresses)
   sessions = definition.fetch('sessions', {}).transform_values { |label| english(label) }
   identification = definition['identification']
   variants = definition.fetch('variants', {}).transform_values { |variant| variant.slice('parts', 'cars') }
-  # The B78 capture verifies this session pair for this definition. Other models
-  # continue using their existing reads until their session requirements are verified.
-  read_session = { start: '10C0', finish: '1081' } if
-    source == 'diag/AEE2010.ev/BECB/BECB_GEN2' && services.include?(0x10) &&
-    sessions.key?(0xC0) && sessions.key?(0x81)
   {
     name: english(definition['display_name']), source: "#{source}/ecu.yml",
     services: services.map { |service| format('%02X', service) },
     sessions: sessions.transform_keys { |id| format('%02X', id) },
-    readSession: read_session,
     identification: { request: probe, bits: identification['part_number'], note: english(identification['comment']) },
     variants: variants,
     protocol: protocol, requestId: format('%03X', target['request_id']),
@@ -186,6 +180,7 @@ def build_variant(root, architectures, models, version, id, label, scan_enabled)
   ecus = node_ids.map do |node|
     details = nodes.fetch(node, {})
     addresses = details.fetch('diag', {}).values_at('request_id', 'response_id')
+    networks = network_nodes.keys.select { |network| network_nodes[network].include?(node) }
     model_names = model_names_by_node.fetch(node, [])
     routes = []
     references = []
@@ -198,7 +193,14 @@ def build_variant(root, architectures, models, version, id, label, scan_enabled)
       directory = File.join(root, path)
       model = model_for(directory, path, addresses)
       if model
-        models[path] ||= model
+        if model[:protocol] == 'KWP-PSA2000'
+          session = networks == ['HS'] ? 'IS' : 'HAB'
+          previous = models.dig(path, :kwpSession)
+          abort "Conflicting KWP session for #{path}" if previous && previous != session
+
+          model[:kwpSession] = session
+        end
+        models[path] = model
         routes << { name: name, key: path }
       elsif id == 'phase2' && architecture == 'AEE2010.ev' && B78_PHASE2_REFERENCE_MODELS.include?(name)
         reference = model_for(directory, path, nil)
@@ -211,7 +213,7 @@ def build_variant(root, architectures, models, version, id, label, scan_enabled)
     end
     {
       id: node, name: english(details['name']) || node,
-      networks: network_nodes.keys.select { |network| network_nodes[network].include?(node) },
+      networks: networks,
       optional: version.fetch('optional_nodes', []).include?(node),
       modelNames: model_names, models: routes,
       referenceModels: (references unless references.empty?)

@@ -32,13 +32,13 @@ test('saves zero-response scans and compares fault lists only when both scans re
   const withNoFault = makePsaScan({ ...details, ecus: [{ ...ecu, faults: [] }] });
   const untested = makePsaScan({ ...details, outcome: 'stopped', ecus: [] });
   saveReading(storage, noReply);
-  assert.equal(scanSummary(listReadings(storage)[0]), '1 of 1 checked · 0 responded · 0 identified');
+  assert.equal(scanSummary(listReadings(storage)[0]), '1 of 1 checked · 0 responded · 0 confirmed responders');
   const exported = JSON.parse(rawExchangeFile(listReadings(storage)[0]).contents);
   assert.equal(exported.pinPair, '6/14');
   assert.equal(exported.exchanges[0].response, 'NO DATA\r');
-  assert.match(compareScans(noReply, withFault)[0].value, /No matching reply → Identification reply/);
+  assert.match(compareScans(noReply, withFault)[0].value, /No matching reply → ECU responded/);
   assert.match(compareScans(withFault, withNoFault)[0].value, /Faults absent on follow-up P0562-01/);
-  assert.match(compareScans(withFault, untested)[0].value, /Identification reply → Not checked$/);
+  assert.match(compareScans(withFault, untested)[0].value, /ECU responded → Not checked$/);
   assert.deepEqual(compareScans(withFault, { ...withNoFault, ecus: [{ ...ecu }] }), []);
   const { pinPair, ...newDetails } = details;
   const previous = makePsaScan({ ...newDetails, ecus: [] });

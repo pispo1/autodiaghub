@@ -73,8 +73,11 @@ test('recovers documented PSA parameters and completed scan probes from legacy t
   assert.ok(interrupted.ecus.length < total);
   assert.deepEqual(replayPreview(interrupted).slice(1), [
     { label: 'Detected ECUs', value: '1' },
-    { label: becb.name + ' (BECB)', value: 'Identification reply' },
+    { label: becb.name + ' (BECB)', value: 'ECU responded' },
   ]);
+  const beforeKwpSessions = { ...parameters.entry,
+    exchanges: parameters.entry.exchanges.filter(({ request }) => request !== '10C0' && request !== '1081') };
+  assert.equal((await recoverReplayReading(beforeKwpSessions, catalog, 'Test adapter')).rows[0].value, '15 °C');
 });
 
 test('preserves operation boundaries, raw errors, and snapshots stored by newer traces', async () => {

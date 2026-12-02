@@ -179,23 +179,57 @@ async function requestRead(session, model, request) {
   return parsePsaResponse(await session.command(request, 4500), request, model.responseId);
 }
 
-async function withReadTarget(session, model, operation) {
+// Session commands are fixed by the bundled protocol/network definition, never caller supplied.
+const kwpSessions = {
+  HAB: { open: '10C0', close: '1081' },
+  IS: { open: '81', close: '82' },
+};
+export const recordedPsaCommand = Symbol('recorded PSA command');
+
+async function withTarget(session, model, operation) {
   await configureTarget(session, model);
-  if (!model.readSession) return operation();
-  const { start, finish } = model.readSession;
-  if (model.protocol !== 'KWP-PSA2000' || start !== '10C0' || finish !== '1081') {
-    throw new Error('Unsupported diagnostic session for this read.');
-  }
-  const startReply = await session.command(start, 4500);
-  checkedData(parsePsaResponse(startReply, start, model.responseId));
+  if (model.protocol !== 'KWP-PSA2000') return operation(session);
+  const dialogue = kwpSessions[model.kwpSession];
+  if (!dialogue) throw new Error('This KWP ECU has no verified session profile.');
+  const nextRecorded = session[recordedPsaCommand];
+  // Traces captured before session management may contain the read immediately after routing.
+  if (nextRecorded && readRequest.test(nextRecorded())) return operation(session);
+  let opened = false;
+  let primaryError;
+  let lastReply = Date.now();
+  const exchange = async (command) => {
+    const response = parsePsaResponse(await session.command(command, 4500), command, model.responseId);
+    if (response.rejected !== undefined) {
+      const error = new OBDReplyError('unconfirmed', 'The ECU rejected the session request (NRC $' + hex(response.rejected) + ').');
+      error.rejected = response.rejected;
+      throw error;
+    }
+    lastReply = Date.now();
+    return response;
+  };
   try {
-    return await operation();
+    const response = await exchange(dialogue.open);
+    opened = true;
+    // Keep requests serialized. A keep-alive never races a pending diagnostic reply.
+    const active = {
+      async command(command, timeout) {
+        if (nextRecorded ? nextRecorded() === '3E' : Date.now() - lastReply >= 900) await exchange('3E');
+        const raw = await session.command(command, timeout);
+        lastReply = Date.now();
+        return raw;
+      },
+    };
+    return await operation(active, { request: dialogue.open, data: response.data });
+  } catch (error) {
+    primaryError = error;
+    throw error;
   } finally {
-    try {
-      checkedData(parsePsaResponse(await session.command(finish, 4500), finish, model.responseId));
-    } catch (error) {
-      // Do not continue scanning if the last ECU's diagnostic session could not be closed.
-      throw new Error('Could not restore the ECU’s default diagnostic session.', { cause: error });
+    if (opened) {
+      try {
+        await exchange(dialogue.close);
+      } catch (error) {
+        throw new Error('Could not restore the ECU’s default diagnostic session.', { cause: primaryError ?? error });
+      }
     }
   }
 }
@@ -210,7 +244,7 @@ export async function scanPsaEcus(session, variant, models, onResult, {
       const probes = new Map();
       for (const link of ecu.models) {
         const model = models[link.key];
-        const signature = [model.requestId, model.responseId, model.probe, model.readSession?.start].join('/');
+        const signature = [model.protocol, model.kwpSession, model.requestId, model.responseId, model.probe].join('/');
         if (!probes.has(signature)) probes.set(signature, { model, keys: [] });
         probes.get(signature).keys.push(link.key);
       }
@@ -220,18 +254,25 @@ export async function scanPsaEcus(session, variant, models, onResult, {
       let invalid;
       for (const { model, keys } of probes.values()) {
         try {
-          const response = await withReadTarget(session, model, () => requestRead(session, model, model.probe));
-          if (response.data?.length) {
-            matched.push(...keys);
-            replies.push({ request: model.probe, data: response.data, modelKeys: keys });
-          } else if (response.rejected !== undefined) {
-            rejected = response.rejected;
-          } else {
-            invalid = true;
-          }
+          await withTarget(session, model, async (active, sessionReply) => {
+            if (sessionReply) {
+              matched.push(...keys);
+              replies.push(sessionReply);
+            }
+            const response = await requestRead(active, model, model.probe);
+            if (response.data?.length) {
+              if (!sessionReply) matched.push(...keys);
+              replies.push({ request: model.probe, data: response.data, modelKeys: keys });
+            } else if (response.rejected !== undefined) {
+              rejected = response.rejected;
+            } else {
+              invalid = true;
+            }
+          });
         } catch (error) {
           if (!(error instanceof OBDReplyError)) throw error;
           if (error.kind === 'invalid') invalid = true;
+          if (error.rejected !== undefined) rejected = error.rejected;
         }
       }
       const result = {
@@ -242,9 +283,8 @@ export async function scanPsaEcus(session, variant, models, onResult, {
       const confirmedKey = result.identity?.key;
       const model = models[confirmedKey ?? matched[0]];
       if (includeFaults && (confirmedKey || matched.length === 1) && model.readDtcs && !shouldStop()) {
-        await configureTarget(session, model);
         try {
-          const faults = await readTargetDtcs(session, model);
+          const faults = await withTarget(session, model, active => readTargetDtcs(active, model));
           result.faults = faults.map(({ code }) => code);
         } catch (error) {
           if (!(error instanceof OBDReplyError)) throw error;
@@ -264,8 +304,9 @@ function checkedData(response) {
 }
 
 export function availablePsaParameters(model, variant) {
+  const start = model?.protocol === 'KWP-PSA2000' ? kwpSessions[model.kwpSession]?.open : undefined;
   return model?.parameters.filter(({ access, session, alternatives }) => access !== 'write' &&
-    (!session || session === model.readSession?.start.slice(2)) &&
+    (!session || start === session || start === '10' + session) &&
     !alternatives?.some((layout) => layout.access === 'write' &&
       (!variant || !layout.variants?.length || layout.variants.includes(variant)))) || [];
 }
@@ -286,14 +327,14 @@ export async function readPsaParameters(session, model, parameterIds, onProgress
   if (!parameters.length || parameters.length !== selected.size) {
     throw new Error('Choose read parameters from the selected ECU definition.');
   }
-  return withPsaAdapter(session, () => withReadTarget(session, model, async () => {
+  return withPsaAdapter(session, () => withTarget(session, model, async (active) => {
     const results = [];
     const prefix = model.protocol === 'UDS' ? '22' : '21';
     for (const parameter of parameters) {
       const request = prefix + parameter.id;
       const explanation = { id: parameter.id, request, source: definitionPath(model, parameter) };
       try {
-        const bytes = checkedData(await requestRead(session, model, request));
+        const bytes = checkedData(await requestRead(active, model, request));
         if (!bytes.length) throw new OBDReplyError('invalid', 'The ECU returned an empty parameter value.');
         const decoded = inspectPsaParameter(parameter, bytes, variant);
         const rows = parameterRows(decoded);
@@ -368,22 +409,18 @@ async function readTargetDtcs(session, model) {
 
 export async function readPsaDtcs(session, model) {
   modelDtcServices(model);
-  return withPsaAdapter(session, async () => {
-    await configureTarget(session, model);
-    return readTargetDtcs(session, model);
-  });
+  return withPsaAdapter(session, () => withTarget(session, model, active => readTargetDtcs(active, model)));
 }
 
 export async function clearPsaDtcs(session, model) {
   if (!model.clearDtcs) throw new Error('This ECU has no documented DTC clear operation.');
   const { clear } = modelDtcServices(model);
-  return withPsaAdapter(session, async () => {
-    await configureTarget(session, model);
-    await readTargetDtcs(session, model);
+  return withPsaAdapter(session, () => withTarget(session, model, async (active) => {
+    await readTargetDtcs(active, model);
 
     let outcome;
     try {
-      const raw = await session.command(clear, 4500);
+      const raw = await active.command(clear, 4500);
       const reply = parsePsaResponse(raw, clear, model.responseId);
       if (reply.rejected !== undefined && reply.rejected !== 0x78) {
         outcome = { state: 'rejected', reason: 'NRC $' + hex(reply.rejected) };
@@ -396,9 +433,9 @@ export async function clearPsaDtcs(session, model) {
     }
 
     try {
-      return { ...outcome, faults: await readTargetDtcs(session, model) };
+      return { ...outcome, faults: await readTargetDtcs(active, model) };
     } catch {
       return outcome;
     }
-  });
+  }));
 }

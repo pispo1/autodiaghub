@@ -2,6 +2,20 @@
 
 **Current phase** · ELM327 Health, General OBD-II, and PSA Diagnostics are implemented. Synthetic tests cover scan outcomes, parameter decoding, and UDS and PSA KWP trouble-code reads and clears. A user reported that AutoDiagHub works on iPhone in Safari with beacio. Offline reopening and specific hardware workflows are tracked below.
 
+## Latest integration evidence — 2026-12-01
+
+User-reported setup: C4 Picasso II B78 Phase 2, AEE2010, Vgate iCar Pro 2S reporting ELM327 v2.3 over BLE, connected through pins 3/8 (11-bit CAN, 500 kbit/s). UDS responders are reported on this setup; KWP scan attempts send `2180` without opening a session and receive `NO DATA`. No raw trace file was supplied in this change. Vehicle year/engine, iOS/Bluefy versions, and offline reopening remain unrecorded or unverified. These reports do not validate the new session implementation.
+
+- [x] Verify session commands against the pinned PSA-RE protocol and bundled vehicle/model entries.
+- [x] Add HAB/IS session setup, route-checked acknowledgements, responder detection on session start, serialized keep-alives, and session cleanup before generic adapter restoration.
+- [x] Exercise valid and failed handshakes, unsupported identification after session start, deduplicated probes, parameter batches, DTC reads, single confirmed clears and follow-up reads with synthetic data.
+- [x] Explain B78 IS/HAB physical scan passes and keep ECU models labeled unconfirmed.
+- [ ] Verify new HAB/IS session sequences and keep-alive timing with the target devices, including long replies and session-end acknowledgements.
+- [ ] Resolve actual BSM/HDC/FMUX/AAS protocol identity against exact ECU references if missing: the pinned B78 models are UDS, not KWP.
+- [ ] Verify an iCar Pro 2S framing fallback if session start still receives `NO DATA`; automatic variable-DLC/manual framing is not implemented.
+
+Validation for this change: all four synthetic test suites pass (`node --test`), including generic codes/empty/invalid/disconnected replies, read-only generic support checks, scan outcomes and stopping, KWP session setup and cleanup, parameter reads and keep-alives, and one confirmed clear with follow-up reads. All 56 KWP model routes and the scan profiles' network memberships were checked against the pinned upstream YAML. The bundled catalog differs only by added KWP session metadata. The Ruby generator was updated but could not be run in this environment because Ruby is unavailable; its equivalent catalog transformation was checked structurally. Hardware and Bluefy offline acceptance criteria remain pending.
+
 ## Remaining work
 
 - [ ] Record the C4 Picasso model year and engine, and the iOS and beacio versions used for testing.

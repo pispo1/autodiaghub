@@ -253,6 +253,8 @@ test('reads selected parameters once per ID on one route and keeps per-parameter
 test('reads legacy PSA KWP codes and verifies the addressed ECU after clearing', async () => {
   assert.equal(legacyBsi.clearDtcs, true);
   const session = adapter(new Map([
+    ['752/10C0', '652 02 50 C0'],
+    ['752/1081', '652 02 50 81'],
     ['752/17FF00', ['652 05 57 01 05 62 09', '652 05 57 01 05 62 09', '652 02 57 00']],
     ['752/14FF00', '652 03 54 FF 00'],
   ]));
@@ -261,7 +263,7 @@ test('reads legacy PSA KWP codes and verifies the addressed ECU after clearing',
   ]);
   assert.deepEqual(await clearPsaDtcs(session, legacyBsi), { state: 'acknowledged', faults: [] });
   assert.deepEqual(session.commands.filter((command) => !command.startsWith('AT')),
-    ['17FF00', '17FF00', '14FF00', '17FF00']);
+    ['10C0', '17FF00', '1081', '10C0', '17FF00', '14FF00', '17FF00', '1081']);
   assert.ok(session.commands.includes('ATCRA652'));
 });
 
@@ -296,4 +298,98 @@ test('blocks undocumented or unreachable targets and reports unconfirmed clears 
     ['6AD/14FFFFFF', '68D 03 7F 14 22'],
   ]));
   assert.deepEqual(await clearPsaDtcs(refused, esp), { state: 'rejected', reason: 'NRC $22' });
+});
+
+
+test('KWP scans detect session replies even when identification is unsupported and close before the next ECU', async () => {
+  const hab = { ...legacyBsi, probe: '2180' };
+  const is = { ...hab, kwpSession: 'IS', requestId: '6B5', responseId: '695' };
+  const session = adapter(new Map([
+    ['752/10C0', '652 02 50 C0'], ['752/2180', '652 03 7F 21 11'],
+    ['752/1081', '652 02 50 81'],
+    ['6B5/81', '695 03 C1 01 02'], ['6B5/82', '695 01 C2'],
+  ]));
+  const results = new Map();
+  await scanPsaEcus(session, { ecus: [
+    { id: 'cabin', models: [{ key: 'hab' }, { key: 'duplicate' }] },
+    { id: 'steering', models: [{ key: 'is' }] },
+  ] }, { hab, duplicate: hab, is }, (id, result) => results.set(id, result));
+  assert.deepEqual([...results.values()].map(({ state }) => state), ['detected', 'detected']);
+  assert.deepEqual(results.get('cabin').modelKeys, ['hab', 'duplicate']);
+  assert.deepEqual(results.get('cabin').replies, [{ request: '10C0', data: [] }]);
+  assert.deepEqual(session.commands.filter(c => !c.startsWith('AT')),
+    ['10C0', '2180', '1081', '81', '2180', '82']);
+  assert.equal(session.commands.at(-1), 'ATTP0');
+});
+
+test('KWP requires a matching session acknowledgement and never falls back to another network', async () => {
+  for (const raw of ['NO DATA', '652 02 50 81', '695 02 50 C0', '652 03 7F 10 22']) {
+    const session = adapter(new Map([['752/10C0', raw]]));
+    await assert.rejects(readPsaDtcs(session, legacyBsi));
+    assert.deepEqual(session.commands.filter(c => !c.startsWith('AT')), ['10C0']);
+    assert.equal(session.commands.at(-1), 'ATTP0');
+    assert.ok(!session.commands.includes('14FF00'));
+  }
+  assert.deepEqual(parsePsaResponse('695 03 C1 01 02', '81', '695'), { data: [1, 2] });
+  assert.throws(() => parsePsaResponse('652 01 50', '10C0', '652'));
+});
+
+test('KWP parameter batches use serialized single-byte keep-alive and close after read errors', async (t) => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  const model = { ...legacyBsi, parameters: [
+    { id: '80', name: 'Identity', length: 1, fields: [] },
+    { id: '81', name: 'Other', length: 1, fields: [] },
+  ] };
+  const session = adapter(new Map([
+    ['752/10C0', '652 02 50 C0'], ['752/1081', '652 02 50 81'],
+    ['752/2180', '652 03 61 80 01'], ['752/3E', '652 01 7E'],
+    ['752/2181', '652 03 7F 21 31'],
+  ]));
+  const results = await readPsaParameters(session, model, ['80', '81'], () => { now += 1000; });
+  assert.equal(results[0].rows[0].value, '01');
+  assert.match(results[1].error, /NRC/);
+  assert.deepEqual(session.commands.filter(c => !c.startsWith('AT')),
+    ['10C0', '2180', '3E', '2181', '1081']);
+  assert.equal(session.commands.at(-1), 'ATTP0');
+});
+
+test('bundled KWP session profiles follow each vehicle network and B78 guidance explains both passes', () => {
+  for (const vehicle of catalog.vehicles) for (const variant of vehicle.variants) for (const ecu of variant.ecus) {
+    for (const { key } of ecu.models) {
+      const model = catalog.models[key];
+      if (model.protocol === 'KWP-PSA2000') {
+        assert.equal(model.kwpSession, ecu.networks.length === 1 && ecu.networks[0] === 'HS' ? 'IS' : 'HAB');
+      }
+    }
+  }
+  const guidance = diagnosticPinout('B78', phase2).text;
+  assert.match(guidance, /two passes.*6 & 14.*3 & 8/);
+  assert.match(guidance, /cannot switch pins/);
+});
+
+
+test('KWP rejected session is reported as a reply and failed sessions cannot clear DTCs', async () => {
+  const session = adapter(new Map([['752/10C0', '652 03 7F 10 22']]));
+  let result;
+  await scanPsaEcus(session, { ecus: [{ id: 'BSI', models: [{ key: 'bsi' }] }] },
+    { bsi: legacyBsi }, (_, response) => { result = response; });
+  assert.equal(result.state, 'rejected');
+  assert.equal(result.rejected, 0x22);
+  await assert.rejects(clearPsaDtcs(session, legacyBsi), /session request/);
+  assert.ok(!session.commands.includes('14FF00'));
+  assert.ok(!session.commands.includes('17FF00'));
+});
+
+test('IS DTC reads open and close communication; failed cabin reads still end the session', async () => {
+  const model = { ...legacyBsi, kwpSession: 'IS', requestId: '6B5', responseId: '695' };
+  const session = adapter(new Map([
+    ['6B5/81', '695 03 C1 01 02'], ['6B5/17FF00', '695 02 57 00'], ['6B5/82', '695 01 C2'],
+    ['752/10C0', '652 02 50 C0'], ['752/17FF00', '652 03 7F 17 22'], ['752/1081', '652 02 50 81'],
+  ]));
+  assert.deepEqual(await readPsaDtcs(session, model), []);
+  await assert.rejects(readPsaDtcs(session, legacyBsi), /NRC/);
+  assert.deepEqual(session.commands.filter(c => !c.startsWith('AT')),
+    ['81', '17FF00', '82', '10C0', '17FF00', '1081']);
+  assert.equal(session.commands.at(-1), 'ATTP0');
 });

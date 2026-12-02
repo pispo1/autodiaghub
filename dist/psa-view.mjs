@@ -69,11 +69,17 @@ export function renderPsaExplanations(container, explanations = [], renderValues
 
 export function diagnosticPinout(vehicleCode, { id, architecture }) {
   const psaCan = 'PSA diagnostic CAN uses vehicle pin 3 (CAN High) and pin 8 (CAN Low).';
+  if (vehicleCode === 'B78') {
+    return {
+      text: 'For full B78 coverage with a single-channel adapter, scan in two passes: pins 6 & 14 (CAN IS, powertrain/chassis such as BVA and DAE), then pins 3 & 8 (CAN-DIAG HAB, BSI gateway and comfort ECUs). The app cannot switch pins; reconnect through the appropriate adapter cable for each pass. Gateway reachability varies. '
+        + (id === 'phase1' ? '' : 'This is architecture-level guidance. Confirm the pinout for your exact variant.'),
+      source: id === 'phase1'
+        ? 'https://diagnostdata.com/citroen/c4-picasso/ii-2013-2016/remont/general-points/general-points/presentation-multiplexed-structure-aee2010-full/'
+        : architecturePinoutSource,
+    };
+  }
   if (vehicleCode === 'B58' && id === 'picasso') {
     return { text: psaCan, source: 'https://citroens-club.ru/applications/core/interface/file/attachment.php?id=94208' };
-  }
-  if (vehicleCode === 'B78' && id === 'phase1') {
-    return { text: psaCan, source: 'https://diagnostdata.com/citroen/c4-picasso/ii-2013-2016/remont/general-points/general-points/presentation-multiplexed-structure-aee2010-full/' };
   }
   const family = architecture.split('.')[0];
   if (family === 'AEE2004' || family === 'AEE2010') {
@@ -433,6 +439,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
       { label: link.nodeRequestId ? 'Model definition CAN IDs' : 'Request → response',
         value: '$' + model.requestId + ' → $' + model.responseId },
     );
+    if (model?.kwpSession) rows.push({ label: 'KWP session', value: model.kwpSession });
     if (matchesSelection) rows.push(
       { label: 'Identification confidence', value: 'High · reference matched the selected vehicle profile' },
       { label: 'Software variant', value: identity.variant },
@@ -449,7 +456,9 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
       }
     }
     for (const { request, data } of result?.replies || []) {
-      rows.push({ label: 'Identification $' + request, value: formatHex(data) });
+      const sessionPrefix = request === '10C0' ? '50 C0' : request === '81' ? 'C1' : '';
+      rows.push({ label: (sessionPrefix ? 'Session reply $' : 'Identification $') + request,
+        value: [sessionPrefix, formatHex(data)].filter(Boolean).join(' ') });
     }
     if (result?.state === 'rejected') {
       rows.push({ label: 'Negative response code', value: '$' + result.rejected.toString(16).toUpperCase().padStart(2, '0') });

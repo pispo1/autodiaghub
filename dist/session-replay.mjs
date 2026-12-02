@@ -1,6 +1,6 @@
 import { isReading, makePsaReading, makePsaScan, makeReading, scanRows, scanSummary } from './history.mjs';
 import { readGeneralOBD } from './modes.mjs';
-import { readPsaDtcs, readPsaParameters, scanPsaEcus } from './psa.mjs';
+import { readPsaDtcs, readPsaParameters, recordedPsaCommand, scanPsaEcus } from './psa.mjs';
 
 const text = (value) => typeof value === 'string';
 const date = (value) => text(value) && Number.isFinite(Date.parse(value));
@@ -40,8 +40,10 @@ export function replayEntries(trace) {
 
 function recordedSession(exchanges) {
   let index = 0;
+  const peek = () => exchanges[index]?.request;
   return {
-    peek: () => exchanges[index]?.request,
+    peek,
+    [recordedPsaCommand]: peek,
     done: () => index === exchanges.length,
     async command(request) {
       const exchange = exchanges[index];
