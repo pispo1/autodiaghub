@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#12191d">
   <title>AutoDiagHub</title>
   <link rel="stylesheet" href="./style.css">
@@ -16,8 +16,16 @@
       <button id="refresh-app" type="button" disabled>Refresh app</button>
     </div>
   </header>
+  <nav id="section-nav" class="section-nav" aria-label="App sections" hidden>
+    <div class="section-nav-buttons">
+      <button type="button" aria-controls="adapter-section" aria-pressed="true">Adapter</button>
+      <button type="button" aria-controls="obd-section" aria-pressed="false">OBD-II</button>
+      <button type="button" aria-controls="psa-section" aria-pressed="false">PSA</button>
+      <button type="button" aria-controls="reading-history" aria-pressed="false">History</button>
+    </div>
+  </nav>
   <main>
-    <section class="connection" aria-labelledby="connection-title">
+    <section id="adapter-section" class="connection" aria-labelledby="connection-title">
       <div>
         <h1 id="connection-title">Vehicle diagnostics</h1>
         <p id="connection-status" role="status" data-tone="idle">Adapter disconnected</p>
@@ -28,9 +36,10 @@
         <button id="connect-serial" type="button" hidden>Connect via serial</button>
         <button id="disconnect" type="button" hidden>Disconnect</button>
       </div>
-      <p id="connection-help">Open in Bluefy on your iPhone. Plug in the BLE adapter and switch on the ignition while parked.</p>
+      <p id="connection-help">On iPhone, open AutoDiagHub in Safari with beacio enabled. Plug in the BLE adapter and switch on the ignition while parked.</p>
       <div id="session-trace" class="actions" hidden>
         <button id="session-download" type="button" aria-describedby="session-trace-info">Download session trace</button>
+        <button id="session-replay" type="button">Replay session</button>
         <p id="session-trace-info" class="read-status"></p>
       </div>
       <details id="adapter-settings">
@@ -54,9 +63,27 @@
           <p id="serial-baud-help">Use the baud rate documented for your adapter.</p>
         </div>
       </details>
+      <details id="adapter-command-panel">
+        <summary>Raw diagnostic commands</summary>
+        <form id="adapter-command-form" class="psa-controls">
+          <div class="field">
+            <label for="adapter-command-input">Commands</label>
+            <p id="adapter-command-help">Paste one command per line for one ECU. Put adapter settings first. Supports CAN setup, diagnostic sessions, and reads.</p>
+            <textarea id="adapter-command-input" aria-describedby="adapter-command-help" rows="8" maxlength="2048" autocomplete="off" autocapitalize="off" spellcheck="false" required></textarea>
+          </div>
+          <div class="actions">
+            <button id="adapter-command-example" type="button">Load parking assistance example</button>
+            <button id="adapter-command-run" class="primary" type="submit" disabled>Run commands</button>
+          </div>
+        </form>
+        <p id="adapter-command-status" class="read-status" role="status"></p>
+        <pre id="adapter-command-output" class="raw-exchange" aria-label="Command replies" hidden></pre>
+      </details>
     </section>
     <details class="panel reading-history" id="obd-section">
         <summary>General OBD-II</summary>
+        <div id="obd-recorded" hidden></div>
+        <div id="obd-live" class="psa-controls">
         <div class="field">
           <label for="obd-mode">Service mode</label>
           <select id="obd-mode" aria-describedby="mode-description"></select>
@@ -93,9 +120,12 @@
           <button id="save-reading" type="button">Save reading</button>
         </div>
         <p id="save-status" class="read-status" role="status"></p>
+        </div>
     </details>
     <details class="panel reading-history" id="psa-section">
       <summary>PSA Diagnostics</summary>
+      <div id="psa-recorded" hidden></div>
+      <div id="psa-live" class="psa-controls">
       <p id="psa-source-status" class="read-status" role="status">Open to browse the offline PSA-RE vehicle catalog.</p>
       <div id="psa-controls" class="psa-controls" hidden>
         <div class="field">
@@ -155,6 +185,12 @@
             <label for="psa-model">ECU model</label>
             <select id="psa-model"></select>
           </div>
+          <details id="psa-ecu-details" open hidden>
+            <summary>Overview</summary>
+            <p id="psa-ecu-info"></p>
+            <dl id="psa-identification" hidden></dl>
+            <dl id="psa-references" hidden></dl>
+          </details>
           <div id="psa-read" class="psa-controls" hidden>
             <div class="actions">
               <button id="psa-read-dtcs" class="primary" type="button" disabled>Read fault codes</button>
@@ -162,7 +198,7 @@
               <button id="psa-clear-dtcs" type="button" hidden disabled>Clear ECU DTCs</button>
             </div>
             <details id="psa-parameter-details">
-              <summary>ECU parameters</summary>
+              <summary>Parameters</summary>
               <fieldset id="psa-parameter-field">
                 <div class="field">
                   <label for="psa-parameter-search">Search by name or ID</label>
@@ -175,6 +211,22 @@
                 <span id="psa-selected-count" aria-live="polite">0 selected</span>
                 <button id="psa-clear-selection" type="button" disabled>Clear selection</button>
                 <button id="psa-read-parameter" class="primary" type="button" disabled>Read selected</button>
+              </div>
+            </details>
+            <details id="psa-config-details">
+              <summary>Configuration</summary>
+              <fieldset id="psa-config-field">
+                <div class="field">
+                  <label for="psa-config-search">Search by name, field, or ID</label>
+                  <input id="psa-config-search" type="search" autocomplete="off">
+                </div>
+                <p id="psa-config-count" role="status"></p>
+                <div id="psa-config-items" class="parameter-list"></div>
+              </fieldset>
+              <div class="parameter-read-bar">
+                <span id="psa-config-selected" aria-live="polite">0 selected</span>
+                <button id="psa-config-clear" type="button" disabled>Clear selection</button>
+                <button id="psa-read-config" class="primary" type="button" disabled>Read configuration</button>
               </div>
             </details>
               <div id="psa-clear-confirmation" class="psa-controls" hidden>
@@ -194,11 +246,37 @@
               </div>
               <p id="psa-save-status" class="read-status" role="status"></p>
           </div>
-          <details id="psa-ecu-details" hidden>
-            <summary>ECU identification and route details</summary>
-            <p id="psa-ecu-info"></p>
-            <dl id="psa-identification" hidden></dl>
-          </details>
+          <div id="psa-model-sections" class="psa-controls" hidden>
+            <details>
+              <summary>Raw data</summary>
+              <button id="psa-download-exchange" type="button" hidden>Download last raw exchange</button>
+              <div id="psa-raw-replies" class="parameter-explanations"></div>
+              <form id="psa-capture-form" class="psa-controls">
+                <div class="field">
+                  <label for="psa-capture-request">Captured request payload</label>
+                  <input id="psa-capture-request" type="text" maxlength="24" autocomplete="off" spellcheck="false" required>
+                </div>
+                <div class="field">
+                  <label for="psa-capture-response">Captured response payload</label>
+                  <textarea id="psa-capture-response" rows="2" maxlength="12288" spellcheck="false" required></textarea>
+                </div>
+                <button type="submit">Decode capture</button>
+              </form>
+              <p id="psa-capture-status" class="read-status" role="status"></p>
+              <div id="psa-capture-results" class="parameter-explanations"></div>
+            </details>
+            <details id="psa-definition-details">
+              <summary>Definitions</summary>
+              <p id="psa-definition-source" class="source-links"></p>
+              <dl id="psa-definition-info" hidden></dl>
+              <div id="psa-definition-list" class="parameter-explanations"></div>
+            </details>
+            <details id="psa-ecu-history">
+              <summary>History</summary>
+              <p id="psa-ecu-history-status" class="read-status"></p>
+              <div id="psa-ecu-history-list" class="parameter-explanations"></div>
+            </details>
+          </div>
           <details id="psa-ecu-catalog">
             <summary>All expected ECUs and scan results</summary>
             <div class="field" id="psa-ecu-selection">
@@ -211,9 +289,41 @@
         <p class="source-links"><a id="psa-upstream" href="https://github.com/prototux/PSA-RE">PSA-RE source</a> ·
           <a href="./psa/NOTICE.txt">Attribution</a> · <a href="./psa/LICENSE.txt">License</a></p>
       </div>
+      </div>
     </details>
     <details class="panel reading-history" id="reading-history">
       <summary>Saved readings</summary>
+      <div class="actions">
+        <button id="history-import" type="button">Import history</button>
+        <button id="history-export" type="button" disabled>Export history</button>
+        <input id="history-file" type="file" accept=".json,application/json" hidden>
+      </div>
+      <p id="history-transfer-status" class="read-status" role="status"></p>
+      <details id="history-replay">
+        <summary>Replay session trace</summary>
+        <div class="actions">
+          <button id="replay-latest" type="button" disabled>Open latest session</button>
+          <button id="replay-import" type="button">Open trace file</button>
+          <button id="replay-browse" type="button">Browse in diagnostic tabs</button>
+          <input id="replay-file" type="file" accept=".json,application/json" hidden>
+        </div>
+        <p id="replay-status" class="read-status" role="status"></p>
+        <div id="replay-result" class="psa-controls" hidden>
+          <div class="field">
+            <label for="replay-operation">Recorded operation</label>
+            <select id="replay-operation"></select>
+          </div>
+          <p id="replay-result-status" class="read-status" role="status"></p>
+          <dl id="replay-values" hidden></dl>
+          <div id="replay-explanations" class="parameter-explanations" hidden></div>
+          <button id="replay-save" type="button" hidden>Save to history</button>
+          <p id="replay-save-status" class="read-status" role="status"></p>
+          <details id="replay-raw-details">
+            <summary>Recorded commands and replies</summary>
+            <pre id="replay-raw" class="raw-exchange"></pre>
+          </details>
+        </div>
+      </details>
       <p id="history-status" class="read-status" role="status"></p>
       <div class="history-controls" id="history-controls" hidden>
         <div class="field">
@@ -267,5 +377,37 @@
       </div>
     </details>
   </main>
+  <template id="recorded-tab-template">
+    <div class="psa-controls">
+      <div class="recorded-session-header">
+        <h2 tabindex="-1">Recorded session</h2>
+        <div class="actions">
+          <button type="button" data-action="trace">Back to trace</button>
+          <button type="button" data-action="live">Return to live diagnostics</button>
+        </div>
+      </div>
+      <p data-part="summary" class="read-status"></p>
+      <label data-part="operation-field" class="field">
+        Recorded operation
+        <select data-part="operation"></select>
+      </label>
+      <p data-part="status" class="read-status" role="status"></p>
+      <label data-part="ecu-field" class="field" hidden>
+        Scanned ECU
+        <select data-part="ecu"></select>
+      </label>
+      <dl data-part="values" hidden></dl>
+      <dl data-part="ecu-details" hidden></dl>
+      <div data-part="explanations" class="parameter-explanations" hidden></div>
+      <div class="actions">
+        <button type="button" data-action="save" hidden>Save to history</button>
+      </div>
+      <p data-part="save-status" class="read-status" role="status"></p>
+      <details data-part="raw-panel">
+        <summary>Recorded commands and replies</summary>
+        <pre data-part="raw" class="raw-exchange recorded-exchange"></pre>
+      </details>
+    </div>
+  </template>
 </body>
 </html>

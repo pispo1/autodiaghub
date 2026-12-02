@@ -1,4 +1,5 @@
 const keyPrefix = 'autodiaghub:reading:v1:';
+const backupFormat = 'autodiaghub-history';
 const hexByte = /^[0-9A-F]{2}$/;
 const codePattern = /^[PCBU][0-3][0-9A-F]{3}$/;
 const modesWithIds = ['01', '02', '05', '06', '09'];
@@ -15,7 +16,8 @@ function validScan(scan) {
     [undefined, '', '6/14', '3/8'].includes(scan.pinPair) && ['complete', 'stopped', 'interrupted'].includes(scan.outcome) &&
     Number.isInteger(scan.total) && scan.total > 0 && Array.isArray(scan.ecus) && scan.ecus.length <= scan.total &&
     scan.ecus.every(ecu => typeof ecu?.id === 'string' && typeof ecu.name === 'string' &&
-      Object.hasOwn(scanStateLabels, ecu.state) &&
+      typeof ecu.state === 'string' && Object.hasOwn(scanStateLabels, ecu.state) && optionalText(ecu.faultError) &&
+      (ecu.rejected === undefined || (Number.isInteger(ecu.rejected) && ecu.rejected >= 0 && ecu.rejected <= 255)) &&
       (ecu.faults === undefined || (Array.isArray(ecu.faults) && ecu.faults.every(code => typeof code === 'string'))));
 }
 
@@ -30,22 +32,30 @@ function hasExchanges(exchanges) {
     (typeof exchange.response === 'string' || typeof exchange.error === 'string'));
 }
 
-function isReading(reading) {
+function validExplanations(explanations) {
+  return Array.isArray(explanations) && explanations.every(item =>
+    typeof item?.id === 'string' && typeof item.request === 'string' &&
+    optionalText(item.response) && optionalText(item.note) && optionalText(item.status) &&
+    optionalText(item.source) && optionalText(item.revision) && optionalText(item.rawDecimal) &&
+    (item.fields === undefined || validRows(item.fields)));
+}
+
+export function isReading(reading) {
   if (!reading || !Number.isFinite(reading.time) ||
       !Number.isFinite(new Date(reading.time).getTime()) || typeof reading.protocol !== 'string') {
     return false;
   }
   if (reading.exchanges !== undefined && !hasExchanges(reading.exchanges)) return false;
+  if (!optionalText(reading.ecu) || !optionalText(reading.identifier) || !optionalText(reading.extra) ||
+      (reading.rows !== undefined && !validRows(reading.rows)) ||
+      (reading.explanations !== undefined && !validExplanations(reading.explanations)) ||
+      (reading.codes !== undefined && (!Array.isArray(reading.codes) ||
+        !reading.codes.every((code) => typeof code === 'string' && codePattern.test(code))))) return false;
   if (reading.modeId === 'PSA-SCAN') return validScan(reading);
-  if (codeModes.includes(reading.modeId)) {
-    return Array.isArray(reading.codes) && reading.codes.every((code) =>
-      typeof code === 'string' && codePattern.test(code));
-  }
+  if (codeModes.includes(reading.modeId)) return Array.isArray(reading.codes);
   if (reading.modeId === 'PSA') {
     return ['vehicle', 'variant', 'ecu', 'model'].every((key) => typeof reading[key] === 'string' && reading[key]) &&
-      hasRows(reading) && (reading.explanations === undefined || (Array.isArray(reading.explanations) &&
-        reading.explanations.every(item => typeof item?.id === 'string' && typeof item.request === 'string' &&
-          optionalText(item.response) && optionalText(item.note) && (item.fields === undefined || validRows(item.fields)))));
+      optionalText(reading.variantId) && optionalText(reading.modelKey) && hasRows(reading);
   }
   return modesWithIds.includes(reading.modeId) &&
     (reading.batch === true || (typeof reading.identifier === 'string' && hexByte.test(reading.identifier))) &&
@@ -54,8 +64,10 @@ function isReading(reading) {
     hasRows(reading);
 }
 
-export function makePsaReading({ vehicle, variant, ecu, model, protocol, exchanges, explanations }, rows, time = Date.now()) {
+export function makePsaReading({ vehicle, variant, variantId, ecu, model, modelKey, protocol, exchanges, explanations }, rows, time = Date.now()) {
   const reading = { modeId: 'PSA', vehicle, variant, ecu, model, protocol, time, rows };
+  if (variantId !== undefined) reading.variantId = variantId;
+  if (modelKey !== undefined) reading.modelKey = modelKey;
   if (exchanges?.length) reading.exchanges = exchanges;
   if (explanations?.length) reading.explanations = explanations;
   return isReading(reading) ? reading : null;
@@ -180,6 +192,53 @@ export function listReadings(storage) {
     if (isReading(reading)) readings.push({ ...reading, key });
   }
   return readings.sort((a, b) => b.time - a.time || a.key.localeCompare(b.key));
+}
+
+export function historyBackupFile(storage, time = Date.now()) {
+  const readings = listReadings(storage);
+  if (!readings.length) return null;
+  const exportedAt = new Date(time).toISOString();
+  return {
+    name: 'autodiaghub-history-' + exportedAt.replaceAll(':', '-') + '.json',
+    contents: JSON.stringify({ format: backupFormat, version: 1, exportedAt, readings }) + '\n',
+  };
+}
+
+export function importHistoryBackup(storage, contents) {
+  let backup;
+  try {
+    backup = JSON.parse(contents);
+  } catch {
+    throw new Error('The selected file is not valid JSON.');
+  }
+  if (backup?.format !== backupFormat || backup.version !== 1 || !Array.isArray(backup.readings)) {
+    throw new Error('Choose a supported AutoDiagHub history backup.');
+  }
+  const keys = new Set();
+  for (const entry of backup.readings) {
+    const key = entry?.key;
+    if (typeof key !== 'string' || !key.startsWith(keyPrefix) || key === keyPrefix || keys.has(key) || !isReading(entry)) {
+      throw new Error('The backup contains an invalid saved reading. No readings were imported.');
+    }
+    keys.add(key);
+  }
+
+  const result = { imported: 0, skipped: 0, remaining: 0, firstKey: undefined };
+  for (const { key, ...reading } of backup.readings) {
+    try {
+      if (storage.getItem(key) !== null) {
+        result.skipped++;
+        continue;
+      }
+      storage.setItem(key, JSON.stringify(reading));
+      result.imported++;
+      result.firstKey ??= key;
+    } catch {
+      result.remaining = backup.readings.length - result.imported - result.skipped;
+      break;
+    }
+  }
+  return result;
 }
 
 export function deleteReading(storage, key) {

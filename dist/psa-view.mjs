@@ -1,25 +1,68 @@
-import { makePsaReading, makePsaScan, rawExchangeFile, scanStateLabels, scanSummary, traceSession } from './history.mjs';
-import { clearPsaDtcs, ecuIdentificationIds, formatHex, readPsaDtcs, readPsaParameters, scanPsaEcus } from './psa.mjs';
+import { listReadings, makePsaReading, makePsaScan, rawExchangeFile, scanStateLabels, scanSummary, traceSession } from './history.mjs';
+import { availablePsaParameters, clearPsaDtcs, ecuIdentificationIds, formatHex,
+  readPsaDtcs, readPsaParameters, scanPsaEcus } from './psa.mjs';
+import { correlatePsaIdentity, decodePsaReply, definitionPath } from './psa-decode.mjs';
 
 const selectionKey = 'autodiaghub:psa-selection:v1';
 const searchText = (value) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 const architecturePinoutSource = 'https://github.com/ludwig-v/arduino-psa-diag#pinout';
 const readableHex = (payload) => payload.match(/../g)?.join(' ') || payload;
+const isConfiguration = ({ kind }) => kind === 'config';
+const decodingLabels = {
+  decoded: 'Decoded from PSA-RE', partial: 'Partially decoded', undefined: 'No definition available',
+  raw: 'Raw data only', invalid: 'Invalid, unavailable or reserved value', error: 'Communication error',
+};
+const fieldLabels = { decoded: 'Decoded', raw: 'Documented raw bytes', invalid: 'Invalid or reserved', uninterpreted: 'Raw value only' };
+const referenceLabels = {
+  EQUIPMENT_PART_NUMBER: 'Equipment part number', HARDWARE_REFERENCE: 'Hardware reference',
+  SOFTWARE_REFERENCE: 'Software reference', SOFTWARE_EDITION: 'Software edition',
+};
+
+function sourceLink(revision, source, label = source) {
+  if (!revision || !/^[a-f0-9]{40}$/.test(revision) || !source || !/^diag\/[\w./-]+\.yml$/.test(source)) return;
+  const link = document.createElement('a');
+  link.href = 'https://github.com/prototux/PSA-RE/blob/' + revision + '/' + source;
+  link.textContent = label;
+  return link;
+}
+
+function dataDetails(container, title, rows, renderValues) {
+  const details = document.createElement('details');
+  const summary = document.createElement('summary');
+  const list = document.createElement('dl');
+  summary.textContent = title;
+  renderValues(list, rows);
+  details.append(summary, list);
+  container.append(details);
+  return details;
+}
+
+function definitionRows({ fields, length, variants }) {
+  const rows = fields.map(({ name, bits, type, unit, factor, offset, invalid, unused, values }) => ({
+    label: name, value: [
+      'Bits ' + bits, type, unit, factor !== undefined && 'Factor ' + factor, offset !== undefined && 'Offset ' + offset,
+      unused && 'Reserved', invalid !== undefined && 'Unavailable raw value ' + invalid,
+      values && Object.entries(values).map(([raw, entry]) =>
+        '$' + Number(raw).toString(16).toUpperCase() + ' ' + (typeof entry === 'string' ? entry : entry.label || 'Reserved')).join(', '),
+    ].filter(Boolean).join(' · '),
+  }));
+  if (length) rows.unshift({ label: 'Data length', value: length + ' bytes' });
+  if (variants?.length) rows.unshift({ label: 'Documented variants', value: variants.join(', ') });
+  return rows;
+}
 
 export function renderPsaExplanations(container, explanations = [], renderValues) {
   container.replaceChildren();
-  for (const { id, request, response, fields, note } of explanations) {
-    const details = document.createElement('details');
-    const summary = document.createElement('summary');
-    summary.textContent = (fields?.length ? 'How $' + id + ' was decoded' : 'Response details for $' + id);
-    const list = document.createElement('dl');
+  for (const { id, request, response, fields, note, status, rawDecimal, source, revision } of explanations) {
     const rows = [{ label: 'Request', value: readableHex(request) }];
     if (response) rows.push({ label: 'Response payload', value: readableHex(response) });
+    if (rawDecimal) rows.push({ label: 'Data bytes in decimal', value: rawDecimal });
     if (fields) rows.push(...fields);
     if (note) rows.push({ label: 'Result', value: note });
-    renderValues(list, rows);
-    details.append(summary, list);
-    container.append(details);
+    const details = dataDetails(container, '$' + id + ' · ' + (decodingLabels[status] || 'Response details'), rows, renderValues);
+    if (decodingLabels[status]) details.dataset.decoding = status;
+    const link = sourceLink(revision, source);
+    if (link) details.append(link);
   }
   container.hidden = explanations.length === 0;
 }
@@ -51,9 +94,6 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   const variantPicker = element('psa-variant');
   const ecuPicker = element('psa-ecu');
   const modelPicker = element('psa-model');
-  const parameterSearch = element('psa-parameter-search');
-  const parameterList = element('psa-parameters');
-  const selectedParameters = new Set();
   const scanButton = element('psa-scan');
   const includeFaults = element('psa-include-faults');
   const stopScan = element('psa-stop-scan');
@@ -64,14 +104,15 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   const ecuTitle = element('psa-ecu-title');
   const saveScan = element('psa-save-scan');
   const downloadScan = element('psa-download-scan');
-  const parameterButton = element('psa-read-parameter');
-  const clearSelection = element('psa-clear-selection');
   const identifyButton = element('psa-identify');
   const dtcButton = element('psa-read-dtcs');
   const clearButton = element('psa-clear-dtcs');
   const confirmClear = element('psa-confirm-clear');
   const cancelClear = element('psa-cancel-clear');
   const saveButton = element('psa-save');
+  const captureForm = element('psa-capture-form');
+  const captureResults = element('psa-capture-results');
+  const referenceRows = new Map();
   const results = new Map();
   const verifiedEcus = new Set();
   const catalogRows = new Map();
@@ -88,6 +129,17 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   let readTime;
   let previousConnection = false;
   let resultFilter = 'detected';
+  let captureVariant;
+  const parameterPicker = mountReadPicker({
+    details: 'psa-parameter-details', field: 'psa-parameter-field', search: 'psa-parameter-search',
+    list: 'psa-parameters', count: 'psa-parameter-count', selected: 'psa-selected-count',
+    clear: 'psa-clear-selection', read: 'psa-read-parameter',
+  }, 'parameters');
+  const configPicker = mountReadPicker({
+    details: 'psa-config-details', field: 'psa-config-field', search: 'psa-config-search',
+    list: 'psa-config-items', count: 'psa-config-count', selected: 'psa-config-selected',
+    clear: 'psa-config-clear', read: 'psa-read-config',
+  }, 'configuration');
 
   function currentEcu() {
     return selectedVariant?.ecus.find(({ id }) => id === ecuPicker.value);
@@ -97,16 +149,48 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     return catalog?.models[modelPicker.value];
   }
 
+  function currentModelLink() {
+    const ecu = currentEcu();
+    return ecu?.models.find(({ key }) => key === modelPicker.value) ??
+      ecu?.referenceModels?.find(({ key }) => key === modelPicker.value);
+  }
+
+  function currentVehicle() {
+    return catalog.vehicles.find(({ code }) => code === vehiclePicker.value);
+  }
+
+  function currentProject() {
+    return currentVehicle().source.split('/').pop().replace(/\.yml$/, '');
+  }
+
+  function currentIdentity() {
+    return results.get(ecuPicker.value)?.identity;
+  }
+
+  function verifiedVariant() {
+    const identity = currentIdentity();
+    return identity?.key === modelPicker.value ? identity.variant : undefined;
+  }
+
+  function explanationFields({ fields }) {
+    return fields.map(({ name, status: fieldStatus, rawHex, rawDecimal, detail }) => ({
+      label: name, value: [
+        fieldLabels[fieldStatus], rawHex && 'Raw $' + rawHex + ' (' + rawDecimal + ')', detail,
+      ].filter(Boolean).join(' · '),
+    }));
+  }
+
   function canRead() {
-    return verifiedEcus.has(ecuPicker.value) && results.get(ecuPicker.value)?.modelKeys.includes(modelPicker.value);
+    return verifiedEcus.has(ecuPicker.value) && results.get(ecuPicker.value)?.modelKeys.includes(modelPicker.value) &&
+      currentEcu()?.models.some(({ key }) => key === modelPicker.value);
   }
 
   function update(isConnected, isBusy) {
     connected = isConnected;
     busy = isBusy;
     scanButton.disabled = !connected || busy || !selectedVariant?.scanAvailable;
-    parameterButton.disabled = !connected || busy || !canRead() || selectedParameters.size === 0;
-    clearSelection.disabled = busy || selectedParameters.size === 0;
+    parameterPicker.update();
+    configPicker.update();
     const result = results.get(ecuPicker.value);
     retryButton.hidden = !result || (result.state === 'detected' && verifiedEcus.has(ecuPicker.value));
     retryButton.disabled = !connected || busy || retryButton.hidden;
@@ -115,7 +199,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     clearButton.disabled = dtcButton.disabled || !dtcsRead || !currentModel()?.clearDtcs;
     clearButton.hidden = !dtcsRead || !currentModel()?.clearDtcs;
     confirmClear.disabled = clearButton.disabled;
-    for (const picker of [vehiclePicker, vehicleSearch, ecuPicker, modelPicker, includeFaults, element('psa-parameter-field')]) {
+    for (const picker of [vehiclePicker, vehicleSearch, ecuPicker, modelPicker, includeFaults]) {
       picker.disabled = busy;
     }
     for (const button of responderList.querySelectorAll('button')) button.disabled = busy;
@@ -128,31 +212,67 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   function currentStatus(ecu) {
     const result = results.get(ecu.id);
     if (result) return scanStateLabels[result.state];
+    if (!ecu.models.length && ecu.referenceModels?.length) return 'Offline definitions · CAN addresses conflict';
     return ecu.models.length ? 'Ready to scan' : 'Catalog only';
   }
 
-  function showParameterCount(matches) {
-    const count = selectedParameters.size;
-    element('psa-parameter-count').textContent = matches + ' matching parameters';
-    element('psa-selected-count').textContent = count + ' selected';
-  }
+  function mountReadPicker(ids, group) {
+    const controls = Object.fromEntries(Object.entries(ids).map(([name, id]) => [name, element(id)]));
+    const selected = new Set();
+    let parameters = [];
 
-  function showParameters() {
-    const query = parameterSearch.value.trim().toLowerCase();
-    const parameters = currentModel()?.parameters || [];
-    const visible = parameters.filter(({ id, name }) =>
-      name?.toLowerCase().includes(query) || ('$' + id).toLowerCase().includes(query));
-    parameterList.replaceChildren();
-    for (const { id, name } of visible) {
-      const label = document.createElement('label');
-      const checkbox = document.createElement('input');
-      checkbox.type = 'checkbox';
-      checkbox.value = id;
-      checkbox.checked = selectedParameters.has(id);
-      label.append(checkbox, '$' + id + ' · ' + name);
-      parameterList.append(label);
+    function updateButtons() {
+      controls.field.disabled = busy;
+      controls.read.disabled = !connected || busy || !canRead() || selected.size === 0;
+      controls.clear.disabled = busy || selected.size === 0;
+      controls.selected.textContent = selected.size + ' selected';
     }
-    showParameterCount(visible.length);
+
+    function render() {
+      const query = searchText(controls.search.value.trim());
+      const visible = parameters.filter(({ id, name, fields }) =>
+        [id, '$' + id, name, ...fields.map((field) => field.name)]
+          .some((value) => searchText(value ?? '').includes(query)));
+      controls.list.replaceChildren();
+      for (const { id, name, fields } of visible) {
+        const label = document.createElement('label');
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.value = id;
+        checkbox.checked = selected.has(id);
+        const fieldNames = group === 'configuration' && /^Data record /i.test(name)
+          ? fields.filter(({ unused }) => !unused).slice(0, 2).map((field) => field.name) : [];
+        label.append(checkbox, ['$' + id, ...(fieldNames.length ? fieldNames : [name])].join(' · '));
+        controls.list.append(label);
+      }
+      controls.count.textContent = visible.length + (group === 'configuration' ? ' configuration records' : ' matching parameters');
+      updateButtons();
+    }
+
+    controls.search.addEventListener('input', render);
+    controls.list.addEventListener('change', ({ target }) => {
+      if (target.checked) selected.add(target.value);
+      else selected.delete(target.value);
+      updateButtons();
+    });
+    controls.clear.addEventListener('click', () => {
+      selected.clear();
+      render();
+    });
+    controls.read.addEventListener('click', () => {
+      if (!controls.read.disabled) runParameterRead([...selected], group);
+    });
+    return {
+      update: updateButtons,
+      reset(available) {
+        parameters = available.filter((entry) => isConfiguration(entry) === (group === 'configuration'));
+        selected.clear();
+        controls.search.value = '';
+        controls.details.hidden = parameters.length === 0;
+        controls.details.open = false;
+        render();
+      },
+    };
   }
 
   function clearResult() {
@@ -161,6 +281,8 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     renderReadTime('psa-read-time');
     renderValues(element('psa-values'));
     renderPsaExplanations(element('psa-explanations'), [], renderValues);
+    element('psa-raw-replies').replaceChildren();
+    element('psa-download-exchange').hidden = true;
     pendingReading = undefined;
     element('psa-save-actions').hidden = true;
     saveButton.disabled = false;
@@ -177,26 +299,32 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
 
   function showModel() {
     const model = currentModel();
-    selectedParameters.clear();
-    parameterSearch.value = '';
-    showParameters();
-    element('psa-parameter-field').hidden = !model?.parameters.length;
-    parameterButton.hidden = !model?.parameters.length;
-    identifyButton.hidden = !ecuIdentificationIds(model).length;
+    const variant = verifiedVariant();
+    const available = availablePsaParameters(model, variant);
+    parameterPicker.reset(available);
+    configPicker.reset(available);
+    identifyButton.hidden = !ecuIdentificationIds(model, variant).length;
     dtcButton.hidden = !model?.readDtcs;
-    element('psa-parameter-details').hidden = !model?.parameters.length;
-    element('psa-parameter-details').open = false;
     dtcButton.textContent = 'Read fault codes';
     dtcsRead = false;
     hideConfirmation();
-    element('psa-read').hidden = !canRead() || (!model?.parameters.length && !model?.readDtcs);
+    element('psa-read').hidden = !canRead() || (!available.length && !model?.readDtcs);
     clearResult();
+    element('psa-model-sections').hidden = !model;
+    captureForm.reset();
+    captureVariant = undefined;
+    captureResults.replaceChildren();
+    status('psa-capture-status', '');
+    element('psa-definition-list').replaceChildren();
+    renderModelOverview();
+    showEcuHistory();
+    if (element('psa-definition-details').open) showDefinitions();
     status('psa-read-status', '');
     update(connected, busy);
   }
 
   function showSnapshot(rows, exchanges, explanations) {
-    const vehicle = catalog.vehicles.find(({ code }) => code === vehiclePicker.value);
+    const vehicle = currentVehicle();
     const selected = modelPicker.selectedOptions[0];
     const ecu = currentEcu();
     renderValues(element('psa-values'), rows);
@@ -207,13 +335,16 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     pendingReading = makePsaReading({
       vehicle: vehicle.code,
       variant: selectedVariant.label,
+      variantId: selectedVariant.id,
       ecu: ecu.name + ' (' + ecu.id + ')',
       model: ecu.models.find(({ key }) => key === selected.value).name,
+      modelKey: selected.value,
       protocol: currentModel().protocol,
       exchanges,
       explanations,
     }, rows, readTime);
     element('psa-save-actions').hidden = !pendingReading;
+    showRawReplies(exchanges);
   }
 
   function showFaults(faults, exchanges) {
@@ -225,11 +356,116 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     showSnapshot(rows, exchanges);
   }
 
+  function showRawReplies(exchanges) {
+    const container = element('psa-raw-replies');
+    container.replaceChildren();
+    if (!exchanges?.length) return;
+    const raw = document.createElement('pre');
+    raw.className = 'raw-exchange';
+    raw.textContent = exchanges.map(({ request, response, partialResponse, error }) =>
+      [request, response ?? partialResponse, error].filter((value) => value !== undefined).join('\n')).join('\n\n');
+    container.append(raw);
+    element('psa-download-exchange').hidden = !pendingReading;
+  }
+
+  function showDefinitions() {
+    const model = currentModel();
+    if (!model) return;
+    const source = sourceLink(catalog.revision, model.source);
+    const header = element('psa-definition-source');
+    header.replaceChildren();
+    if (source) header.append(source, ' · ' + catalog.revision.slice(0, 12));
+    const rows = [
+      { label: 'Read protocol', value: model.protocol },
+      { label: 'Documented services', value: (model.services || []).map((id) => '$' + id).join(', ') },
+      ...Object.entries(model.sessions || {}).map(([id, value]) => ({ label: 'Session $' + id, value })),
+    ];
+    renderValues(element('psa-definition-info'), rows.filter(({ value }) => value));
+    const container = element('psa-definition-list');
+    container.replaceChildren();
+    for (const parameter of model.parameters) {
+      const { id, name } = parameter;
+      const details = dataDetails(container, '$' + id + ' · ' + name, [], renderValues);
+      details.addEventListener('toggle', () => {
+        if (details.open) renderValues(details.querySelector('dl'), definitionRows(parameter));
+      }, { once: true });
+      const link = sourceLink(catalog.revision, definitionPath(model, parameter));
+      if (link) details.append(link);
+    }
+  }
+
+  function showEcuHistory() {
+    const container = element('psa-ecu-history-list');
+    container.replaceChildren();
+    if (!selectedVariant || !currentModel() || !element('psa-ecu-history').open) return;
+    const ecu = currentEcu();
+    const link = currentModelLink();
+    let readings;
+    try {
+      readings = listReadings(localStorage);
+    } catch {
+      status('psa-ecu-history-status', 'Browser storage is unavailable.');
+      return;
+    }
+    const snapshots = readings.filter((reading) => reading.modeId === 'PSA' && reading.explanations?.length &&
+      reading.vehicle === vehiclePicker.value &&
+      (reading.variantId ? reading.variantId === selectedVariant.id : reading.variant === selectedVariant.label) &&
+      (reading.modelKey ? reading.modelKey === link.key : reading.model === link.name &&
+        reading.ecu === ecu.name + ' (' + ecu.id + ')'));
+    status('psa-ecu-history-status', snapshots.length ? '' : 'Save a parameter reading to see it here.');
+    for (const reading of snapshots) {
+      dataDetails(container, new Date(reading.time).toLocaleString(), reading.rows, renderValues);
+    }
+  }
+
+  function renderModelOverview() {
+    const ecu = currentEcu();
+    const model = currentModel();
+    const link = currentModelLink();
+    const result = results.get(ecu?.id);
+    const identity = result?.identity;
+    const matchesSelection = identity?.confidence === 'high' && identity.key === modelPicker.value;
+    const rows = [];
+    if (ecu) rows.push({ label: 'Technical name', value: ecu.id });
+    if (model && link) rows.push(
+      { label: 'ECU model', value: link.name },
+      { label: 'Protocol', value: model.protocol },
+      { label: link.nodeRequestId ? 'Model definition CAN IDs' : 'Request → response',
+        value: '$' + model.requestId + ' → $' + model.responseId },
+    );
+    if (matchesSelection) rows.push(
+      { label: 'Identification confidence', value: 'High · reference matched the selected vehicle profile' },
+      { label: 'Software variant', value: identity.variant },
+      { label: 'Variant identification reference', value: identity.reference + ' · $' + identity.request },
+    );
+    else if (result?.state === 'detected') {
+      const description = identity?.confidence === 'ambiguous' ? 'Ambiguous · several catalog matches' :
+        matchesSelection === false && identity?.confidence === 'high' ? 'A different model matched the scan reference' :
+        identity?.confidence === 'unmatched' ? 'Unconfirmed · reference absent from the selected vehicle profile' :
+        'Unconfirmed · the ECU responded';
+      rows.push({ label: 'Identification confidence', value: description });
+      for (const { key, reference, request } of identity?.references || []) {
+        if (key === modelPicker.value) rows.push({ label: 'Reported reference', value: reference + ' · $' + request });
+      }
+    }
+    for (const { request, data } of result?.replies || []) {
+      rows.push({ label: 'Identification $' + request, value: formatHex(data) });
+    }
+    if (result?.state === 'rejected') {
+      rows.push({ label: 'Negative response code', value: '$' + result.rejected.toString(16).toUpperCase().padStart(2, '0') });
+    }
+    if (link?.nodeRequestId) rows.push(
+      { label: 'Node table CAN IDs', value: '$' + link.nodeRequestId + ' → $' + link.nodeResponseId },
+      { label: 'Availability', value: 'Offline definition · CAN addresses conflict' },
+    );
+    renderValues(element('psa-identification'), rows);
+    renderValues(element('psa-references'), referenceRows.get(modelPicker.value));
+  }
+
   function showEcu() {
     const ecu = currentEcu();
     ecuTitle.hidden = !ecu;
     element('psa-ecu-details').hidden = !ecu;
-    element('psa-ecu-details').open = false;
     element('psa-model-field').hidden = true;
     status('psa-retry-status', '');
     if (!ecu) {
@@ -249,30 +485,21 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
       ecu.modelNames.length ? 'Catalog models ' + ecu.modelNames.join(', ') : '',
     ].filter(Boolean);
     element('psa-ecu-info').textContent = metadata.join(' · ');
-    const replies = result?.replies.map(({ request, data }) => ({
-      label: 'Identification $' + request, value: formatHex(data),
-    })) || [];
-    if (result?.state === 'rejected') {
-      replies.push({ label: 'Negative response code', value: '$' + result.rejected.toString(16).toUpperCase().padStart(2, '0') });
-    }
-    const routes = new Set(ecu.models.filter(({ key }) => result?.modelKeys.includes(key)).map(({ key }) => {
-      const { requestId, responseId } = catalog.models[key];
-      return '$' + requestId + ' → $' + responseId;
-    }));
-    if (routes.size) replies.unshift({ label: 'CAN request → reply', value: [...routes].join(', ') });
     status('psa-ecu-response', result?.state === 'detected'
-      ? [verifiedEcus.has(ecu.id) ? 'Responded' : 'Responded on previous connection', ...routes, 'Model unconfirmed'].join(' · ')
+      ? verifiedEcus.has(ecu.id) ? 'Responded' : 'Responded on previous connection'
       : result ? currentStatus(ecu) : '', result?.state === 'detected' ? 'ready' : 'idle');
-    renderValues(element('psa-identification'), replies);
 
     const selection = modelPicker.value;
     modelPicker.replaceChildren();
-    const eligible = ecu.models.filter(({ key }) => result?.modelKeys.includes(key));
-    modelPicker.add(new Option('Choose the ECU model fitted to your car', ''));
+    const liveModels = result?.state === 'detected' ? ecu.models.filter(({ key }) => result.modelKeys.includes(key)) : ecu.models;
+    const eligible = [...liveModels, ...(ecu.referenceModels || [])];
+    modelPicker.add(new Option('Choose an ECU definition', ''));
     for (const model of eligible) {
-      modelPicker.add(new Option(model.name + ' · ' + catalog.models[model.key].protocol, model.key));
+      const label = model.nodeRequestId ? 'Offline definition' : catalog.models[model.key].protocol;
+      modelPicker.add(new Option(model.name + ' · ' + label, model.key));
     }
-    if (eligible.length === 1) modelPicker.value = eligible[0].key;
+    if (result?.identity?.key) modelPicker.value = result.identity.key;
+    else if (eligible.length === 1) modelPicker.value = eligible[0].key;
     else if (eligible.some(({ key }) => key === selection)) modelPicker.value = selection;
     element('psa-model-field').hidden = eligible.length < 2;
     showModel();
@@ -280,6 +507,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
 
   function reset() {
     results.clear();
+    referenceRows.clear();
     verifiedEcus.clear();
     resultFilter = 'detected';
     responderList.replaceChildren();
@@ -298,10 +526,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     dtcsRead = false;
     previousConnection = true;
     hideConfirmation();
-    const current = element('psa-ecu-response').textContent;
-    if (current.startsWith('Responded ·')) {
-      status('psa-ecu-response', current.replace('Responded ·', 'Responded on previous connection ·'));
-    }
+    if (results.get(ecuPicker.value)?.state === 'detected') status('psa-ecu-response', 'Responded on previous connection');
   }
 
   function renderScanResults() {
@@ -318,7 +543,9 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
       button.type = 'button';
       button.dataset.ecu = id;
       button.disabled = busy;
-      button.textContent = ecu.name;
+      const identity = result.identity;
+      const model = ecu.models.find(({ key }) => key === identity?.key);
+      button.textContent = model ? ecu.name + ' · ' + model.name + ' · ' + identity.variant : ecu.name;
       item.append(button);
       responderList.append(item);
     }
@@ -332,6 +559,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   }
 
   function storeScanResult(ecu, result) {
+    for (const { key } of ecu.models) referenceRows.delete(key);
     results.set(ecu.id, result);
     verifiedEcus.add(ecu.id);
     catalogRows.get(ecu.id).textContent = currentStatus(ecu);
@@ -467,17 +695,36 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   variantPicker.addEventListener('change', selectVariant);
   ecuPicker.addEventListener('change', showEcu);
   modelPicker.addEventListener('change', showModel);
-  parameterSearch.addEventListener('input', showParameters);
-  parameterList.addEventListener('change', ({ target }) => {
-    if (target.checked) selectedParameters.add(target.value);
-    else selectedParameters.delete(target.value);
-    showParameterCount(parameterList.children.length);
-    update(connected, busy);
+  element('psa-definition-details').addEventListener('toggle', () => {
+    if (element('psa-definition-details').open && !element('psa-definition-list').children.length) showDefinitions();
   });
-  clearSelection.addEventListener('click', () => {
-    selectedParameters.clear();
-    showParameters();
-    update(connected, busy);
+  element('psa-ecu-history').addEventListener('toggle', showEcuHistory);
+  element('psa-download-exchange').addEventListener('click', () => downloadFile(rawExchangeFile(pendingReading)));
+  captureForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const model = currentModel();
+    const request = element('psa-capture-request').value;
+    const response = element('psa-capture-response').value;
+    try {
+      const decoded = decodePsaReply(model, request, response, captureVariant);
+      renderPsaExplanations(captureResults, [{
+        ...decoded, revision: catalog.revision, fields: decoded.fields ? explanationFields(decoded) : [],
+      }], renderValues);
+      if (decoded.request === model.identification?.request) {
+        const key = modelPicker.value;
+        const identity = decoded.data ? correlatePsaIdentity([{ key }], catalog.models, [decoded], currentProject()) : null;
+        captureVariant = identity?.variant;
+        status('psa-capture-status', captureVariant ?
+          'Captured reference ' + identity.reference + ' matches ' + captureVariant + ' for this profile.' :
+          'The capture did not establish a variant for the selected profile.');
+      } else {
+        status('psa-capture-status', decodingLabels[decoded.status]);
+      }
+      captureResults.firstElementChild.open = true;
+    } catch (error) {
+      captureResults.replaceChildren();
+      status('psa-capture-status', error.message, 'error');
+    }
   });
   resultFilters.addEventListener('click', ({ target }) => {
     const button = target.closest('button[data-state]');
@@ -506,8 +753,9 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     progress.max = total;
     progress.value = 0;
     progress.hidden = false;
-    runOperation('psa-status', 'Scanning ECUs · ' + scanSummary(report), async (session) => {
-      const traced = traceSession(session);
+    runOperation('psa-status', 'Scanning ECUs…', async (session) => {
+      status('psa-status', 'Scanning ECUs · ' + scanSummary(report));
+      const traced = traceSession(session, { timestamped: true });
       let nextExchange = 0;
       let outcome = 'interrupted';
       try {
@@ -519,7 +767,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
           storeScanResult(ecu, result);
           progress.value = report.ecus.length;
           status('psa-status', (stopRequested ? 'Stopping · ' : '') + scanSummary(report));
-        }, { shouldStop: () => stopRequested, includeFaults: report.includeFaults });
+        }, { shouldStop: () => stopRequested, includeFaults: report.includeFaults, project: currentProject() });
         outcome = report.ecus.length === total ? 'complete' : 'stopped';
         if (connected) {
           showEcu();
@@ -539,6 +787,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
           element('psa-scan-save-actions').hidden = !pendingScan;
         }
       }
+      return pendingScan;
     });
   });
 
@@ -562,7 +811,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
         storeScanResult(ecu, result);
         showEcu();
         status('psa-retry-status', scanStateLabels[result.state], result.state === 'detected' ? 'ready' : 'idle');
-      });
+      }, { project: currentProject() });
     });
   });
 
@@ -578,16 +827,18 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   });
   downloadScan.addEventListener('click', () => downloadFile(rawExchangeFile(pendingScan)));
 
-  function runParameterRead(ids, identifying = false) {
+  function runParameterRead(ids, group) {
     const model = currentModel();
+    const identifying = group === 'identification';
+    const records = group === 'configuration' ? 'configuration records' : 'parameters';
     hideConfirmation();
     runOperation('psa-read-status', identifying ? 'Reading ECU identification…' :
-      'Reading ' + ids.length + ' selected parameters…', async (session) => {
+      'Reading ' + ids.length + ' selected ' + records + '…', async (session) => {
       markLastReading();
-      const traced = traceSession(session);
+      const traced = traceSession(session, { timestamped: true });
       const batch = await readPsaParameters(traced, model, ids, (done, total) => {
         if (connected) status('psa-read-status', 'Checked ' + done + ' of ' + total + ' requests…');
-      });
+      }, verifiedVariant());
       if (!connected) return;
       clearResult();
       const rows = batch.flatMap(({ parameter, rows, error, explanation }) => {
@@ -596,12 +847,27 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
         const values = explanation.fields.length ? rows.slice(0, -1) : rows;
         return values.map(({ label, value }) => ({ label: id + ' · ' + label, value }));
       });
-      const explanations = batch.map(({ explanation }) => explanation);
+      const explanations = batch.map(({ explanation, decoded }) => ({
+        ...explanation, revision: catalog.revision, fields: decoded ? explanationFields(decoded) : [],
+      }));
+      const references = new Map((referenceRows.get(modelPicker.value) || []).map((row) => [row.label, row]));
+      for (const { parameter, decoded } of batch) {
+        for (const field of decoded?.fields || []) {
+          if (!['decoded', 'raw'].includes(field.status)) continue;
+          if (Object.hasOwn(referenceLabels, field.key)) {
+            const label = referenceLabels[field.key] + ' · $' + parameter.id;
+            references.set(label, { label, value: field.value });
+          }
+        }
+      }
+      referenceRows.set(modelPicker.value, [...references.values()]);
+      renderModelOverview();
       const successes = batch.filter(({ rows }) => rows).length;
       if (successes) showSnapshot(rows, traced.exchanges, explanations);
       else {
         renderValues(element('psa-values'), rows);
         renderPsaExplanations(element('psa-explanations'), explanations, renderValues);
+        showRawReplies(traced.exchanges);
         readTime = Date.now();
         renderReadTime('psa-read-time', readTime, 'Attempted at');
       }
@@ -611,17 +877,15 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
         status('psa-read-status', decoded ? 'Identification data decoded with the ' + matched.name + ' profile.' :
           'Identification fields could not be decoded. Open the response details.', decoded ? 'ready' : 'idle');
       } else {
-        status('psa-read-status', successes + ' of ' + batch.length + ' parameter reads succeeded.',
+        status('psa-read-status', successes + ' of ' + batch.length + ' ' + records + ' read.',
           successes === batch.length ? 'ready' : 'idle');
       }
+      return pendingReading;
     });
   }
 
-  parameterButton.addEventListener('click', () => {
-    if (!parameterButton.disabled) runParameterRead([...selectedParameters]);
-  });
   identifyButton.addEventListener('click', () => {
-    if (!identifyButton.disabled) runParameterRead(ecuIdentificationIds(currentModel()), true);
+    if (!identifyButton.disabled) runParameterRead(ecuIdentificationIds(currentModel(), verifiedVariant()), 'identification');
   });
 
   dtcButton.addEventListener('click', () => {
@@ -638,6 +902,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
       dtcsRead = true;
       showFaults(faults, traced.exchanges);
       status('psa-read-status', faults.length ? 'Trouble-code read complete.' : 'No matching DTCs returned.', 'ready');
+      return pendingReading;
     });
   });
 
@@ -682,12 +947,14 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
         result.faults.length + ' matching DTCs on the follow-up read.' : 'No matching DTCs on the follow-up read.';
       status('psa-read-status', outcome + ' ' + followup,
         result.state === 'acknowledged' && result.faults ? 'ready' : 'error');
+      return result.faults ? pendingReading : undefined;
     });
   });
 
   saveButton.addEventListener('click', () => {
     if (pendingReading && !saveButton.disabled && persistReading(pendingReading, 'psa-save-status')) {
       saveButton.disabled = true;
+      showEcuHistory();
     }
   });
 

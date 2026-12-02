@@ -2,9 +2,17 @@ require 'fileutils'
 require 'json'
 require 'yaml'
 
+# These B78 Phase 2 modules responded in the DiagBox report. The report
+# contains identification payloads, and their socket CAN IDs remain unverified.
+B78_PHASE2_REFERENCE_MODELS = %w[VCI EMF_DGT_LVDS_BD CDPL_UDS_HELLA PADDGO_INERGY MOTED_UDS MOTEV_UDS].freeze
+
 root, revision = ARGV
 abort 'Usage: ruby scripts/build-psa-catalog.rb PSA_RE_CHECKOUT COMMIT_SHA' unless
   root && revision&.match?(/\A[0-9a-f]{40}\z/)
+if File.exist?(File.join(root, '.git'))
+  actual_revision = IO.popen(['git', '-C', root, 'rev-parse', 'HEAD'], &:read).strip
+  abort 'The PSA-RE checkout does not match the requested commit.' unless actual_revision == revision
+end
 
 def english(value)
   value.is_a?(Hash) ? value['en'] : value
@@ -21,14 +29,25 @@ def fields_for(data)
     next unless param.is_a?(Hash) && param['bits'].is_a?(String)
 
     field = {
+      key: name,
       name: english(param['display_name']) || name.tr('_', ' ').capitalize,
       bits: param['bits'], type: param['type']
     }
+    %w[byte_order invalid unused mux mux_selector].each do |key|
+      field[key] = param[key] if param.key?(key)
+    end
     %w[factor offset].each { |key| field[key] = param[key] if param[key].is_a?(Numeric) }
     field[:unit] = param['units'] if param['units'].is_a?(String)
     if param['values'].is_a?(Hash)
       values = param['values'].map do |value, label|
-        [value, english(label)] if value.is_a?(Integer) && english(label).is_a?(String)
+        next unless value.is_a?(Integer)
+
+        text = english(label)
+        if label.is_a?(Hash) && label['unused'] == true
+          [value, { label: text, unused: true }]
+        elsif text.is_a?(String)
+          [value, text]
+        end
       end.compact.to_h
       field[:values] = values unless values.empty?
     end
@@ -36,16 +55,23 @@ def fields_for(data)
   end.compact
 end
 
-def model_for(directory, addresses)
+def model_for(directory, source, addresses)
   definition = load_yaml(File.join(directory, 'ecu.yml'))
-  services = definition.fetch('services', [])
+  return unless definition.is_a?(Hash) && definition['addressing'].is_a?(Array) && definition['services'].is_a?(Array)
+
+  services = definition['services']
   probe = definition.dig('identification', 'request').to_s.delete(' ').upcase
-  target = definition.fetch('addressing', []).find do |address|
+  targets = definition.fetch('addressing', []).select do |address|
     expected = address['protocol'] == 'UDS' ? /\A22[0-9A-F]{4}\z/ : /\A21[0-9A-F]{2}\z/
     %w[UDS KWP-PSA2000 KWP2000].include?(address['protocol']) &&
       address['transport'] == 'can-tp' && !address['bus'] &&
-      [address['request_id'], address['response_id']] == addresses &&
+      address.values_at('request_id', 'response_id').all? { |id| id.is_a?(Integer) && id.between?(0x100, 0x7ff) } &&
       probe.match?(expected) && probe != '22F190' && services.include?(probe[0, 2].to_i(16))
+  end
+  target = if addresses
+    targets.find { |address| address.values_at('request_id', 'response_id') == addresses }
+  elsif targets.one?
+    targets.first
   end
   return unless target
 
@@ -54,18 +80,33 @@ def model_for(directory, addresses)
   field_path, id_key, prefix = uds ? %w[dids did 22] : %w[lids lid 21]
   parameters = Dir.glob(File.join(directory, field_path, '*.yml')).sort.map do |path|
     entry = load_yaml(path)
+    next unless entry.is_a?(Hash)
+
     id = entry[id_key]
     next unless id.is_a?(Integer) && id.between?(0, uds ? 0xffff : 0xff) &&
-      entry['access'] == 'read' && %w[live identification].include?(entry['kind'])
-    next unless services.include?(prefix.to_i(16))
+      %w[read read-write].include?(entry['access'])
+    service = prefix.to_i(16)
+    next unless services.include?(service) && (entry['service'].nil? || entry['service'] == service)
 
     length = entry['length']
     {
       id: format(uds ? '%04X' : '%02X', id),
       name: english(entry['display_name']) || entry['name'],
+      source: "#{field_path}/#{File.basename(path)}",
+      access: ('read-write' if entry['access'] == 'read-write'),
       kind: entry['kind'], length: length.is_a?(Integer) && length.positive? ? length : nil,
+      variants: entry['variants'], session: entry['session'].is_a?(Integer) ? format('%02X', entry['session']) : nil,
+      alternatives: Array(entry['alternatives']).select { |layout| layout.is_a?(Hash) }.map do |layout|
+        alternative = { variants: layout['variants'] }.compact
+        alternative[:access] = 'write' if layout['access'] == 'write'
+        alternative[:length] = layout['length'] if layout.key?('length')
+        alternative[:fields] = fields_for(layout) if layout.key?('params')
+        alternative[:mapped] = !layout['mapped'].nil? if layout.key?('mapped') || layout.key?('params')
+        alternative
+      end.then { |layouts| layouts unless layouts.empty? },
+      mapped: (true if entry['mapped']),
       fields: fields_for(entry)
-    }
+    }.compact
   end.compact
   parameters.sort_by! { |parameter| [parameter[:kind] == 'live' ? 0 : 1, parameter[:name].to_s] }
   dtcs_file = File.join(directory, 'dtcs.yml')
@@ -80,9 +121,23 @@ def model_for(directory, addresses)
     {}
   end
   read_dtcs = uds ? services.include?(0x19) : protocol == 'KWP-PSA2000' && services.include?(0x17)
+  sessions = definition.fetch('sessions', {}).transform_values { |label| english(label) }
+  identification = definition['identification']
+  variants = definition.fetch('variants', {}).transform_values { |variant| variant.slice('parts', 'cars') }
+  # The B78 capture verifies this session pair for this definition. Other models
+  # continue using their existing reads until their session requirements are verified.
+  read_session = { start: '10C0', finish: '1081' } if
+    source == 'diag/AEE2010.ev/BECB/BECB_GEN2' && services.include?(0x10) &&
+    sessions.key?(0xC0) && sessions.key?(0x81)
   {
-    protocol: protocol, requestId: format('%03X', addresses[0]),
-    responseId: format('%03X', addresses[1]), probe: probe,
+    name: english(definition['display_name']), source: "#{source}/ecu.yml",
+    services: services.map { |service| format('%02X', service) },
+    sessions: sessions.transform_keys { |id| format('%02X', id) },
+    readSession: read_session,
+    identification: { request: probe, bits: identification['part_number'], note: english(identification['comment']) },
+    variants: variants,
+    protocol: protocol, requestId: format('%03X', target['request_id']),
+    responseId: format('%03X', target['response_id']), probe: probe,
     parameters: parameters, readDtcs: read_dtcs,
     clearDtcs: read_dtcs && services.include?(0x14), dtcs: descriptions
   }
@@ -132,21 +187,35 @@ def build_variant(root, architectures, models, version, id, label, scan_enabled)
     details = nodes.fetch(node, {})
     addresses = details.fetch('diag', {}).values_at('request_id', 'response_id')
     model_names = model_names_by_node.fetch(node, [])
-    routes = model_names.map do |name|
+    routes = []
+    references = []
+    model_names.each do |name|
       next unless scan_enabled && addresses.all? { |address| address.is_a?(Integer) && address.between?(0x100, 0x7ff) }
 
       path = resolve_model(root, chain, node, name)
       next unless path
 
-      models[path] ||= model_for(File.join(root, path), addresses)
-      { name: name, key: path } if models[path]
-    end.compact
+      directory = File.join(root, path)
+      model = model_for(directory, path, addresses)
+      if model
+        models[path] ||= model
+        routes << { name: name, key: path }
+      elsif id == 'phase2' && architecture == 'AEE2010.ev' && B78_PHASE2_REFERENCE_MODELS.include?(name)
+        reference = model_for(directory, path, nil)
+        next unless reference
+
+        models[path] ||= reference
+        references << { name: name, key: path, nodeRequestId: format('%03X', addresses[0]),
+                        nodeResponseId: format('%03X', addresses[1]) }
+      end
+    end
     {
       id: node, name: english(details['name']) || node,
       networks: network_nodes.keys.select { |network| network_nodes[network].include?(node) },
       optional: version.fetch('optional_nodes', []).include?(node),
-      modelNames: model_names, models: routes
-    }
+      modelNames: model_names, models: routes,
+      referenceModels: (references unless references.empty?)
+    }.compact
   end
   {
     id: id, label: label, architecture: architecture, years: version['years'],

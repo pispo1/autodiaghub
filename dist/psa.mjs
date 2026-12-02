@@ -1,13 +1,18 @@
 import { decodeDtc, OBDReplyError, prepareOBD, replyLines, vehicleReplyLines } from './obd.mjs';
 
+import { correlatePsaIdentity, definitionPath, inspectPsaParameter, parameterRows } from './psa-decode.mjs';
+export { decodePsaParameter, formatHex } from './psa-decode.mjs';
+
 const canId = /^[1-7][0-9A-F]{2}$/;
 const readRequest = /^(?:22[0-9A-F]{4}|21[0-9A-F]{2}|190209|17FF00)$/;
+const probeSetting = /^AT(?:TP6|H1|CAF1|CFC1|D0|S1|V[01]|AT[012]|ST[0-9A-F]{2}|(?:SH|CRA|FCSH)[1-7][0-9A-F]{2}|FCSD30[0-9A-F]{4}|FCSM[01])$/;
+const probeSessionEnd = new Map([['1003', '1001'], ['10C0', '1081'], ['81', '82']]);
+const probeSessionCommands = new Set([...probeSessionEnd.keys(), ...probeSessionEnd.values()]);
 const dtcServices = {
   UDS: { read: '190209', clear: '14FFFFFF' },
   'KWP-PSA2000': { read: '17FF00', clear: '14FF00' },
 };
 const hex = (value) => value.toString(16).toUpperCase().padStart(2, '0');
-export const formatHex = (bytes) => bytes.map(hex).join(' ');
 
 export function parsePsaResponse(raw, request, responseId) {
   const lines = vehicleReplyLines(raw, request);
@@ -45,7 +50,7 @@ export function parsePsaResponse(raw, request, responseId) {
   const service = Number.parseInt(request.slice(0, 2), 16);
   const identifier = request.slice(2).match(/../g)?.map((byte) => Number.parseInt(byte, 16)) || [];
   const echoed = service === 0x19 ? [0x02] :
-    [0x21, 0x22].includes(service) || request === '14FF00' ? identifier : [];
+    [0x10, 0x21, 0x22].includes(service) || request === '14FF00' ? identifier : [];
   const prefix = [service + 0x40, ...echoed];
   const positives = payloads.filter((bytes) => prefix.every((byte, index) => bytes[index] === byte));
   if (positives.length === 1) return { data: positives[0].slice(prefix.length) };
@@ -82,6 +87,83 @@ async function withPsaAdapter(session, operation) {
   }
 }
 
+export async function runCanCommandBatch(session, input, onExchange) {
+  const commands = [];
+  let requestId;
+  let responseId;
+  let hasVehicleRequest = false;
+  let expectedEnd;
+  for (const [index, line] of input.split(/\r\n|\n|\r/).entries()) {
+    const command = line.replace(/[ \t]/g, '').toUpperCase();
+    if (!command) continue;
+    if (probeSetting.test(command)) {
+      if (hasVehicleRequest) throw new Error('Put adapter settings before vehicle requests (line ' + (index + 1) + ').');
+      if (command.startsWith('ATSH')) requestId = command.slice(4);
+      if (command.startsWith('ATCRA')) responseId = command.slice(5);
+    } else if (readRequest.test(command) || probeSessionCommands.has(command)) {
+      if (!requestId || !responseId) throw new Error('Set AT SH and AT CRA before sending a vehicle request.');
+      if (probeSessionEnd.has(command)) {
+        if (expectedEnd) throw new Error('End the current diagnostic session with ' + expectedEnd + ' first.');
+        expectedEnd = probeSessionEnd.get(command);
+      } else if (probeSessionCommands.has(command)) {
+        if (expectedEnd !== command && (expectedEnd || command !== '1001')) {
+          throw new Error('Session command ' + command + ' has no matching session start.');
+        }
+        expectedEnd = undefined;
+      }
+      hasVehicleRequest = true;
+    } else {
+      throw new Error('Unsupported read-only command on line ' + (index + 1) + '.');
+    }
+    commands.push(command);
+  }
+  if (!commands.length || commands.length > 32) throw new Error('Enter between 1 and 32 commands.');
+
+  await withPsaAdapter(session, async () => {
+    async function send(command) {
+      let raw;
+      try {
+        raw = await session.command(command, 4500);
+      } catch (error) {
+        onExchange(command, error.partialResponse, error.message);
+        throw error;
+      }
+      onExchange(command, raw);
+      if (command.startsWith('AT') && !replyLines(raw, command).includes('OK')) {
+        throw new Error('The adapter did not accept ' + command + '.');
+      }
+      if (probeSessionCommands.has(command)) {
+        try {
+          checkedData(parsePsaResponse(raw, command, responseId));
+        } catch (error) {
+          throw new Error('The ECU did not acknowledge ' + command + '. See the raw reply.', { cause: error });
+        }
+      }
+    }
+
+    let activeEnd;
+    let batchError;
+    try {
+      for (const command of commands) {
+        if (probeSessionEnd.has(command)) activeEnd = probeSessionEnd.get(command);
+        await send(command);
+        if (command === activeEnd) activeEnd = undefined;
+      }
+    } catch (error) {
+      batchError = error;
+      throw error;
+    } finally {
+      if (activeEnd && !session.closed) {
+        try {
+          await send(activeEnd);
+        } catch (error) {
+          if (!batchError) throw error;
+        }
+      }
+    }
+  });
+}
+
 async function configureTarget(session, model) {
   const { requestId, responseId } = model;
   if (!canId.test(requestId) || !canId.test(responseId)) {
@@ -97,13 +179,29 @@ async function requestRead(session, model, request) {
   return parsePsaResponse(await session.command(request, 4500), request, model.responseId);
 }
 
-async function sendRead(session, model, request) {
+async function withReadTarget(session, model, operation) {
   await configureTarget(session, model);
-  return requestRead(session, model, request);
+  if (!model.readSession) return operation();
+  const { start, finish } = model.readSession;
+  if (model.protocol !== 'KWP-PSA2000' || start !== '10C0' || finish !== '1081') {
+    throw new Error('Unsupported diagnostic session for this read.');
+  }
+  const startReply = await session.command(start, 4500);
+  checkedData(parsePsaResponse(startReply, start, model.responseId));
+  try {
+    return await operation();
+  } finally {
+    try {
+      checkedData(parsePsaResponse(await session.command(finish, 4500), finish, model.responseId));
+    } catch (error) {
+      // Do not continue scanning if the last ECU's diagnostic session could not be closed.
+      throw new Error('Could not restore the ECU’s default diagnostic session.', { cause: error });
+    }
+  }
 }
 
 export async function scanPsaEcus(session, variant, models, onResult, {
-  shouldStop = () => false, includeFaults = false,
+  shouldStop = () => false, includeFaults = false, project,
 } = {}) {
   return withPsaAdapter(session, async () => {
     for (const ecu of variant.ecus) {
@@ -112,7 +210,7 @@ export async function scanPsaEcus(session, variant, models, onResult, {
       const probes = new Map();
       for (const link of ecu.models) {
         const model = models[link.key];
-        const signature = [model.requestId, model.responseId, model.probe].join('/');
+        const signature = [model.requestId, model.responseId, model.probe, model.readSession?.start].join('/');
         if (!probes.has(signature)) probes.set(signature, { model, keys: [] });
         probes.get(signature).keys.push(link.key);
       }
@@ -122,10 +220,10 @@ export async function scanPsaEcus(session, variant, models, onResult, {
       let invalid;
       for (const { model, keys } of probes.values()) {
         try {
-          const response = await sendRead(session, model, model.probe);
+          const response = await withReadTarget(session, model, () => requestRead(session, model, model.probe));
           if (response.data?.length) {
             matched.push(...keys);
-            replies.push({ request: model.probe, data: response.data });
+            replies.push({ request: model.probe, data: response.data, modelKeys: keys });
           } else if (response.rejected !== undefined) {
             rejected = response.rejected;
           } else {
@@ -140,8 +238,10 @@ export async function scanPsaEcus(session, variant, models, onResult, {
         state: matched.length ? 'detected' : rejected !== undefined ? 'rejected' : invalid ? 'invalid' : 'no-reply',
         modelKeys: matched, replies, rejected,
       };
-      const model = models[matched[0]];
-      if (includeFaults && matched.length === 1 && model.readDtcs && !shouldStop()) {
+      if (matched.length) result.identity = correlatePsaIdentity(ecu.models, models, replies, project);
+      const confirmedKey = result.identity?.key;
+      const model = models[confirmedKey ?? matched[0]];
+      if (includeFaults && (confirmedKey || matched.length === 1) && model.readDtcs && !shouldStop()) {
         await configureTarget(session, model);
         try {
           const faults = await readTargetDtcs(session, model);
@@ -163,104 +263,55 @@ function checkedData(response) {
   return response.data;
 }
 
-export function ecuIdentificationIds(model) {
+export function availablePsaParameters(model, variant) {
+  return model?.parameters.filter(({ access, session, alternatives }) => access !== 'write' &&
+    (!session || session === model.readSession?.start.slice(2)) &&
+    !alternatives?.some((layout) => layout.access === 'write' &&
+      (!variant || !layout.variants?.length || layout.variants.includes(variant)))) || [];
+}
+
+export function ecuIdentificationIds(model, variant) {
   const ids = model?.protocol === 'UDS' ? ['F080', 'F0FE'] : ['80', 'FE'];
-  return model?.parameters.filter(parameter => parameter.kind === 'identification' && ids.includes(parameter.id))
-    .map(({ id }) => id) || [];
+  return availablePsaParameters(model, variant).filter(parameter => parameter.access !== 'read-write' &&
+    parameter.kind !== 'config' && ((parameter.kind === 'identification' && ids.includes(parameter.id)) ||
+    parameter.id === model.identification?.request.slice(2) ||
+    parameter.fields.some(({ key }) => ['EQUIPMENT_PART_NUMBER', 'HARDWARE_REFERENCE',
+      'SOFTWARE_REFERENCE', 'SOFTWARE_EDITION'].includes(key))))
+    .map(({ id }) => id);
 }
 
-function decodeField(field, bytes) {
-  const range = /^(\d+)\.([0-7])(?:-(\d+)\.([0-7]))?$/.exec(field.bits);
-  if (!range) return null;
-  const [, firstByte, firstBit, lastByte = firstByte, lastBit = firstBit] = range;
-  const start = (Number(firstByte) - 1) * 8 + (7 - Number(firstBit));
-  const end = (Number(lastByte) - 1) * 8 + (7 - Number(lastBit));
-  const width = end - start + 1;
-  if (start < 0 || width < 1 || end >= bytes.length * 8) return null;
-  if (['ascii', 'bcd'].includes(field.type) && start % 8 === 0 && width % 8 === 0) {
-    const data = bytes.slice(start / 8, (end + 1) / 8);
-    if (field.type === 'bcd') {
-      const value = data.map(hex).join('');
-      return /^[0-9]+$/.test(value) ? { value, detail: formatHex(data) + ' read as decimal digits' } : null;
-    }
-    if (data.every((byte) => byte === 0 || (byte >= 0x20 && byte <= 0x7e))) {
-      const value = String.fromCharCode(...data.filter(Boolean)).trim();
-      return value ? { value, detail: formatHex(data) + ' read as ASCII' } : null;
-    }
-    return null;
-  }
-  if (width > 32 || !['uint', 'int', 'enum', 'bool'].includes(field.type)) return null;
-  let value = 0;
-  for (let position = start; position <= end; position++) {
-    value = value * 2 + (bytes[position >> 3] >> (7 - position % 8) & 1);
-  }
-  if (field.type === 'enum') {
-    const label = field.values?.[value];
-    return { value: label || '$' + hex(value), detail: '0x' + hex(value) + (label ? ' maps to ' + label : ' has no documented label') };
-  }
-  if (field.type === 'bool') return { value: value ? 'Yes' : 'No', detail: value + ' read as a boolean' };
-  const hexValue = hex(value);
-  if (field.type === 'int' && value >= 2 ** (width - 1)) value -= 2 ** width;
-  const factor = field.factor ?? 1;
-  const offset = field.offset ?? 0;
-  const scaled = Number((value * factor + offset).toFixed(6)) + (field.unit ? ' ' + field.unit : '');
-  const formula = value + ' × ' + factor + (offset < 0 ? ' − ' + -offset : offset ? ' + ' + offset : '') + ' = ' + scaled;
-  return { value: scaled, detail: '0x' + hexValue + ' represents ' + value + '. ' + formula };
-}
-
-function inspectPsaParameter(parameter, bytes) {
-  const rows = [];
-  const fields = [];
-  if (parameter.length === bytes.length) {
-    for (const field of parameter.fields) {
-      const decoded = decodeField(field, bytes);
-      if (decoded) {
-        rows.push({ label: field.name, value: decoded.value });
-        fields.push({ label: field.name, value: 'Bits ' + field.bits + ' · ' + decoded.detail });
-      }
-    }
-  }
-  rows.push({ label: 'Raw data', value: formatHex(bytes) });
-  return { rows, fields };
-}
-
-export function decodePsaParameter(parameter, bytes) {
-  return inspectPsaParameter(parameter, bytes).rows;
-}
-
-export async function readPsaParameters(session, model, parameterIds, onProgress = () => {}) {
+export async function readPsaParameters(session, model, parameterIds, onProgress = () => {}, variant) {
   const selected = new Set(parameterIds);
-  const parameters = model.parameters.filter(({ id }) => selected.has(id));
+  const parameters = availablePsaParameters(model, variant).filter(({ id }) => selected.has(id));
   if (!parameters.length || parameters.length !== selected.size) {
     throw new Error('Choose read parameters from the selected ECU definition.');
   }
-  return withPsaAdapter(session, async () => {
-    await configureTarget(session, model);
+  return withPsaAdapter(session, () => withReadTarget(session, model, async () => {
     const results = [];
     const prefix = model.protocol === 'UDS' ? '22' : '21';
     for (const parameter of parameters) {
       const request = prefix + parameter.id;
-      const explanation = { id: parameter.id, request };
+      const explanation = { id: parameter.id, request, source: definitionPath(model, parameter) };
       try {
         const bytes = checkedData(await requestRead(session, model, request));
         if (!bytes.length) throw new OBDReplyError('invalid', 'The ECU returned an empty parameter value.');
-        const { rows, fields } = inspectPsaParameter(parameter, bytes);
-        explanation.response = (prefix === '22' ? '62' : '61') + parameter.id + bytes.map(hex).join('');
-        explanation.fields = fields;
-        if (!fields.length) {
-          explanation.note = parameter.length && parameter.length !== bytes.length
-            ? 'Expected ' + parameter.length + ' data bytes. ECU returned ' + bytes.length + '.'
-            : 'No fields could be decoded using this definition.';
-        }
-        results.push({ parameter, rows, explanation });
+        const decoded = inspectPsaParameter(parameter, bytes, variant);
+        const rows = parameterRows(decoded);
+        Object.assign(explanation, {
+          response: (prefix === '22' ? '62' : '61') + parameter.id + bytes.map(hex).join(''),
+          status: decoded.status, rawDecimal: decoded.rawDecimal,
+          fields: decoded.fields.map(({ name, bits, detail }) => ({ label: name, value: 'Bits ' + bits + ' · ' + detail })),
+          note: decoded.note ?? (decoded.fields.length ? undefined : 'No fields could be decoded using this definition.'),
+        });
+        results.push({ parameter, rows, explanation, decoded });
       } catch (error) {
         if (!(error instanceof OBDReplyError)) throw error;
-        results.push({ parameter, error: error.message, explanation: { ...explanation, note: error.message } });
+        results.push({ parameter, error: error.message, explanation: { ...explanation, status: 'error', note: error.message } });
       }
       onProgress(results.length, parameters.length);
     }
     return results;
-  });
+  }));
 }
 
 const udsStatuses = [

@@ -2,10 +2,13 @@ import { chooseAdapter, openAdapter } from './ble.mjs';
 import { openSerialAdapter } from './serial.mjs';
 import { readAdapterHealth, readVehicleHealth } from './obd.mjs';
 import { identifierName, modes, readGeneralOBD } from './modes.mjs';
-import { compareScans, deleteReading, listReadings, makeReading, rawExchangeFile, saveReading,
+import { compareScans, deleteReading, historyBackupFile, importHistoryBackup, listReadings, makeReading, rawExchangeFile, saveReading,
   scanBaselines, scanRows, scanSummary, traceSession, trendFor } from './history.mjs';
+import { runCanCommandBatch } from './psa.mjs';
 import { mountPsaView, renderPsaExplanations } from './psa-view.mjs';
 import { createSessionTrace, readSessionTrace, saveSessionTrace, sessionTraceFile, sessionTraceKey } from './session-trace.mjs';
+import { needsReplayCatalog, recoverReplayReading, replayDestination, replayDetectedRows, replayEntries, replayOperationName,
+  replayPreview, replayRawText } from './session-replay.mjs';
 
 const element = (id) => document.getElementById(id);
 const connect = element('connect');
@@ -27,6 +30,10 @@ const supportedPicker = element('obd-supported');
 const saveButton = element('save-reading');
 const refreshButton = element('refresh-app');
 const sessionDownload = element('session-download');
+const commandInput = element('adapter-command-input');
+const commandRun = element('adapter-command-run');
+const commandExample = element('adapter-command-example');
+const commandOutput = element('adapter-command-output');
 const historyMode = element('history-mode');
 const historyEcu = element('history-ecu');
 const historyList = element('history-list');
@@ -89,6 +96,7 @@ function renderSessionTrace() {
   const count = latestSessionTrace?.exchanges.length || 0;
   element('session-trace').hidden = !count;
   sessionDownload.disabled = busy || !count;
+  element('session-replay').disabled = element('replay-latest').disabled = busy || !count;
   if (!count) return;
   const label = session ? 'Current session' : 'Last session';
   status('session-trace-info', [label, historyDate.format(new Date(latestSessionTrace.startedAt)),
@@ -123,6 +131,8 @@ function renderControls() {
   disconnect.hidden = !session;
   element('vehicle-status').hidden = !session;
   health.disabled = busy || !session;
+  commandRun.disabled = busy || !session;
+  commandExample.disabled = commandInput.disabled = busy;
   refreshButton.disabled = busy || closing || !offlineRegistration;
   renderSessionTrace();
   const mode = currentMode();
@@ -219,7 +229,11 @@ async function runOperation(target, pendingMessage, operation) {
   renderControls();
   status(target, pendingMessage);
   try {
-    await operation(active);
+    const reading = await operation(active);
+    if (reading) {
+      const { exchanges, ...snapshot } = reading;
+      entry.reading = snapshot;
+    }
   } catch (error) {
     entry.error = error?.message ?? String(error);
     if (session === active) {
@@ -234,6 +248,29 @@ async function runOperation(target, pendingMessage, operation) {
     renderControls();
   }
 }
+
+commandExample.addEventListener('click', () => {
+  commandInput.value = [
+    'AT SH 75D', 'AT CRA 65D', 'AT FC SH 75D', 'AT FC SM 1', 'AT V0', '10 03', '22 F0 80', '10 01',
+  ].join('\n');
+  commandInput.focus();
+});
+
+element('adapter-command-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  if (commandRun.disabled) return;
+  const input = commandInput.value;
+  commandOutput.replaceChildren();
+  commandOutput.hidden = true;
+  runOperation('adapter-command-status', 'Running raw diagnostic commands…', async (active) => {
+    await runCanCommandBatch(active, input, (command, response, error) => {
+      const reply = response?.replace(/\r\n?/g, '\n').trim();
+      commandOutput.append(['> ' + command, reply, error].filter(Boolean).join('\n') + '\n\n');
+      commandOutput.hidden = false;
+    });
+    status('adapter-command-status', 'Command sequence complete. Replies are in the session trace.', 'ready');
+  });
+});
 
 async function checkHealth(includeVehicle) {
   await runOperation('health-status', includeVehicle ? 'Checking adapter and vehicle…' : 'Checking adapter…', async (active) => {
@@ -450,6 +487,7 @@ function runScan(action) {
     renderReadTime('obd-read-time', obdReadTime, 'Read at');
     pendingReading = makeReading(selection, { ...result, exchanges: traced.exchanges }, obdReadTime);
     element('save-actions').hidden = !pendingReading;
+    return pendingReading;
   });
 }
 
@@ -622,6 +660,7 @@ function renderHistory(preferred = selectedHistoryKey) {
   }
   historyList.hidden = !filtered.length;
   element('history-controls').hidden = savedReadings.length === 0;
+  element('history-export').disabled = savedReadings.length === 0;
   status('history-status', filtered.length ? '' :
     savedReadings.length ? 'No saved readings match these filters.' : 'No saved readings yet.');
   showSavedReading();
@@ -682,6 +721,303 @@ function downloadFile(file) {
   setTimeout(() => URL.revokeObjectURL(url), 3000);
 }
 sessionDownload.addEventListener('click', () => downloadFile(sessionTraceFile(latestSessionTrace)));
+
+const replayOperation = element('replay-operation');
+const replaySave = element('replay-save');
+const replayFile = element('replay-file');
+const replayImport = element('replay-import');
+const replayBrowse = element('replay-browse');
+let replayAdapter;
+let sessionOperations = [];
+let selectedReplayEntry;
+let replayReading;
+let replayCatalog;
+let browsingReplay = false;
+let browseAfterImport = false;
+const savedReplayEntries = new WeakSet();
+
+async function recoverEntry(entry) {
+  let catalog;
+  if (needsReplayCatalog(entry)) {
+    try {
+      replayCatalog ??= fetch(new URL('./psa/catalog.json', import.meta.url)).then((response) => {
+        if (!response.ok) throw new Error('PSA-RE definitions unavailable.');
+        return response.json();
+      });
+      catalog = await replayCatalog;
+    } catch {
+      replayCatalog = undefined;
+    }
+  }
+  return recoverReplayReading(entry, catalog, replayAdapter);
+}
+
+function replayOperationLabel(entry, index) {
+  const ecu = typeof entry.context?.ecu === 'string' ? ' · ' + entry.context.ecu : '';
+  return (index + 1) + '. ' + replayOperationName(entry) + ecu + ' · ' + historyTime.format(new Date(entry.startedAt));
+}
+
+async function showReplayOperation() {
+  const entry = sessionOperations[replayOperation.selectedIndex];
+  selectedReplayEntry = entry;
+  replayReading = undefined;
+  replaySave.hidden = true;
+  status('replay-save-status', '');
+  status('replay-result-status', '');
+  renderValues(element('replay-values'));
+  renderPsaExplanations(element('replay-explanations'), [], renderValues);
+  element('replay-raw').textContent = replayRawText(entry.exchanges);
+  const reading = await recoverEntry(entry);
+  if (selectedReplayEntry !== entry) return;
+  replayReading = reading;
+  element('replay-raw-details').open = !reading;
+  if (reading) {
+    renderValues(element('replay-values'), replayPreview(reading));
+    renderPsaExplanations(element('replay-explanations'), reading.explanations, renderValues);
+    replaySave.hidden = false;
+    replaySave.disabled = savedReplayEntries.has(entry);
+    status('replay-result-status', 'Result recovered from the trace.', 'ready');
+  } else {
+    status('replay-result-status', entry.error || 'Raw trace available for this operation.');
+  }
+}
+
+function openReplay(trace) {
+  selectedReplayEntry = undefined;
+  sessionOperations = [];
+  setRecordedMode(false);
+  element('replay-result').hidden = true;
+  try {
+    sessionOperations = replayEntries(trace);
+    if (!sessionOperations.length) throw new Error('The trace has no recorded operations.');
+    replayAdapter = trace.adapter;
+    replayOperation.replaceChildren(...sessionOperations.map((entry, index) =>
+      new Option(replayOperationLabel(entry, index), index)));
+    replayOperation.selectedIndex = sessionOperations.length - 1;
+    element('replay-result').hidden = false;
+    status('replay-status', replayAdapter + ' · ' + historyDate.format(new Date(trace.startedAt)));
+    showReplayOperation();
+    return true;
+  } catch (error) {
+    status('replay-status', error.message, 'error');
+    return false;
+  }
+}
+
+function openLatestReplay() {
+  element('history-replay').open = true;
+  openReplay(latestSessionTrace);
+}
+
+element('session-replay').addEventListener('click', () => {
+  navigateSection('reading-history');
+  openLatestReplay();
+});
+element('replay-latest').addEventListener('click', openLatestReplay);
+replayOperation.addEventListener('change', showReplayOperation);
+replayImport.addEventListener('click', () => {
+  browseAfterImport = false;
+  replayFile.click();
+});
+replayFile.addEventListener('change', async () => {
+  const [file] = replayFile.files;
+  const browse = browseAfterImport;
+  browseAfterImport = false;
+  if (!file) return;
+  try {
+    if (openReplay(JSON.parse(await file.text())) && browse) browseRecordedTabs();
+  } catch {
+    status('replay-status', 'Could not open this JSON trace file.', 'error');
+  } finally {
+    replayFile.value = '';
+  }
+});
+replaySave.addEventListener('click', () => {
+  saveReplayResult(selectedReplayEntry, replayReading, 'replay-save-status');
+});
+
+function saveReplayResult(entry, reading, statusId) {
+  if (!reading || savedReplayEntries.has(entry) || !persistReading(reading, statusId)) return false;
+  savedReplayEntries.add(entry);
+  if (selectedReplayEntry === entry) replaySave.disabled = true;
+  return true;
+}
+
+function mountRecordedTab(section) {
+  const container = element(section + '-recorded');
+  container.append(element('recorded-tab-template').content.cloneNode(true));
+  const part = (name) => container.querySelector('[data-part="' + name + '"]');
+  const action = (name) => container.querySelector('[data-action="' + name + '"]');
+  const picker = part('operation');
+  const ecuPicker = part('ecu');
+  const save = action('save');
+  const saveStatus = part('save-status');
+  saveStatus.id = section + '-recorded-save-status';
+  let selectedEntry;
+  let selectedReading;
+
+  function showScanEcu() {
+    const scan = selectedReading;
+    if (scan?.modeId !== 'PSA-SCAN') return;
+    const selection = ecuPicker.value;
+    const ecu = scan.ecus[Number.parseInt(selection, 10)];
+    renderValues(part('values'), selection === 'detected' ? replayDetectedRows(scan) :
+      scanRows(ecu ? { ecus: [ecu] } : scan));
+    const identity = ecu?.identity;
+    const rows = [];
+    if (typeof identity?.variant === 'string') rows.push({ label: 'Software variant', value: identity.variant });
+    if (typeof identity?.reference === 'string') rows.push({ label: 'Reported reference', value: identity.reference });
+    renderValues(part('ecu-details'), rows);
+  }
+
+  async function showOperation() {
+    const entry = picker.value === '' ? undefined : sessionOperations[Number(picker.value)];
+    selectedEntry = entry;
+    selectedReading = undefined;
+    save.hidden = true;
+    part('ecu-field').hidden = true;
+    part('raw-panel').hidden = !entry;
+    renderValues(part('values'));
+    renderValues(part('ecu-details'));
+    renderPsaExplanations(part('explanations'), [], renderValues);
+    part('summary').textContent = replayAdapter;
+    saveStatus.textContent = '';
+    if (!entry) {
+      part('status').textContent = 'This session has no operations for this tab.';
+      return;
+    }
+    part('status').textContent = '';
+    part('raw').textContent = replayRawText(entry.exchanges);
+    const reading = await recoverEntry(entry);
+    if (!browsingReplay || selectedEntry !== entry) return;
+    selectedReading = reading;
+    part('raw-panel').open = !reading;
+    if (!reading) {
+      part('status').textContent = entry.error || 'Raw trace available for this operation.';
+      return;
+    }
+    part('summary').textContent = [readingLabel(reading), reading.protocol, historyDate.format(reading.time)].join(' · ');
+    if (reading.modeId === 'PSA-SCAN') {
+      ecuPicker.replaceChildren(new Option('Detected ECUs', 'detected'), new Option('All scanned ECUs', 'all'));
+      reading.ecus.forEach(({ name, id }, index) => ecuPicker.add(new Option(name + ' (' + id + ')', index)));
+      part('ecu-field').hidden = reading.ecus.length === 0;
+      part('status').textContent = scanSummary(reading);
+      showScanEcu();
+    } else {
+      renderValues(part('values'), replayPreview(reading));
+      renderPsaExplanations(part('explanations'), reading.explanations, renderValues);
+    }
+    save.hidden = false;
+    save.disabled = savedReplayEntries.has(entry);
+  }
+
+  picker.addEventListener('change', showOperation);
+  ecuPicker.addEventListener('change', showScanEcu);
+  save.addEventListener('click', () => {
+    if (saveReplayResult(selectedEntry, selectedReading, saveStatus.id)) save.disabled = true;
+  });
+  action('trace').addEventListener('click', () => {
+    if (selectedEntry) {
+      replayOperation.selectedIndex = sessionOperations.indexOf(selectedEntry);
+      showReplayOperation();
+    }
+    navigateSection('reading-history');
+    element('history-replay').open = true;
+  });
+  action('live').addEventListener('click', () => {
+    setRecordedMode(false);
+    const heading = element(section + '-section').querySelector('summary');
+    heading.focus();
+  });
+  return {
+    show(preferred) {
+      picker.replaceChildren();
+      sessionOperations.forEach((entry, index) => {
+        if (replayDestination(entry) === section) picker.add(new Option(replayOperationLabel(entry, index), index));
+      });
+      if (replayDestination(preferred) === section) picker.value = sessionOperations.indexOf(preferred);
+      part('operation-field').hidden = !picker.options.length;
+      showOperation();
+    },
+    focus() { container.querySelector('h2').focus(); },
+  };
+}
+
+const recordedTabs = { obd: mountRecordedTab('obd'), psa: mountRecordedTab('psa') };
+function setRecordedMode(active) {
+  browsingReplay = active;
+  for (const section of Object.keys(recordedTabs)) {
+    element(section + '-recorded').hidden = !active;
+    element(section + '-live').hidden = active;
+  }
+}
+
+function browseRecordedTabs() {
+  const preferred = sessionOperations[replayOperation.selectedIndex];
+  if (!preferred) return;
+  const destination = replayDestination(preferred) || replayDestination(sessionOperations.find(replayDestination));
+  if (!destination) {
+    status('replay-status', 'This trace has no OBD-II or PSA operations. You can still review its recorded commands.');
+    return;
+  }
+  setRecordedMode(true);
+  for (const tab of Object.values(recordedTabs)) tab.show(preferred);
+  navigateSection(destination + '-section');
+  recordedTabs[destination].focus();
+}
+
+replayBrowse.addEventListener('click', () => {
+  if (sessionOperations.length) {
+    browseRecordedTabs();
+  } else if (latestSessionTrace?.exchanges.length) {
+    if (openReplay(latestSessionTrace)) browseRecordedTabs();
+  } else {
+    browseAfterImport = true;
+    replayFile.click();
+  }
+});
+
+element('history-export').addEventListener('click', () => {
+  try {
+    const backup = historyBackupFile(localStorage);
+    if (backup) {
+      downloadFile(backup);
+      status('history-transfer-status', 'History backup ready.', 'ready');
+    } else {
+      loadHistory();
+      status('history-transfer-status', 'No saved readings to export.');
+    }
+  } catch {
+    status('history-transfer-status', 'Could not export history from browser storage.', 'error');
+  }
+});
+const historyFile = element('history-file');
+const historyImport = element('history-import');
+historyImport.addEventListener('click', () => historyFile.click());
+historyFile.addEventListener('change', async () => {
+  const [file] = historyFile.files;
+  if (!file) return;
+  historyImport.disabled = true;
+  status('history-transfer-status', 'Reading history backup…');
+  try {
+    const contents = await file.text();
+    const { imported, skipped, remaining, firstKey } = importHistoryBackup(localStorage, contents);
+    if (firstKey) {
+      historyMode.value = '';
+      historyEcu.value = '';
+      loadHistory(firstKey);
+    }
+    const message = 'Imported ' + imported + (imported === 1 ? ' reading.' : ' readings.');
+    const skippedMessage = skipped ? ' ' + skipped + ' already saved.' : '';
+    const error = remaining ? ' Could not save ' + remaining + ' to browser storage. Check available space and retry.' : '';
+    status('history-transfer-status', message + skippedMessage + error, remaining ? 'error' : 'ready');
+  } catch (error) {
+    status('history-transfer-status', error.message || 'Could not read the backup file.', 'error');
+  } finally {
+    historyFile.value = '';
+    historyImport.disabled = false;
+  }
+});
 element('history-download').addEventListener('click', () => {
   const reading = savedReadings.find(({ key }) => key === selectedHistoryKey);
   downloadFile(rawExchangeFile(reading));
@@ -734,6 +1070,31 @@ loadHistory();
 restoreSessionTrace();
 psaView = mountPsaView({ element, status, renderValues, runOperation, persistReading, downloadFile, reportVehicleReply, renderReadTime });
 
+const sectionNav = element('section-nav');
+const sectionButtons = [...sectionNav.querySelectorAll('button')];
+function showSection(selected) {
+  for (const button of sectionButtons) {
+    const active = button === selected;
+    const panel = element(button.getAttribute('aria-controls'));
+    button.setAttribute('aria-pressed', String(active));
+    panel.hidden = !active;
+    if (active && panel instanceof HTMLDetailsElement) panel.open = true;
+  }
+}
+function navigateSection(id) {
+  const button = sectionButtons.find((item) => item.getAttribute('aria-controls') === id);
+  showSection(button);
+  window.scrollTo(0, 0);
+}
+for (const button of sectionButtons) {
+  button.addEventListener('click', () => {
+    showSection(button);
+    window.scrollTo(0, 0);
+  });
+}
+showSection(sectionButtons[0]);
+sectionNav.hidden = false;
+
 element('serial-settings').hidden = !canConnectSerial;
 if (canConnectSerial) {
   connectSerial.classList.toggle('primary', !canConnectBle);
@@ -741,7 +1102,7 @@ if (canConnectSerial) {
 }
 if (!canConnectBle && !canConnectSerial) {
   status('connection-status', globalThis.isSecureContext ?
-    'Open in Bluefy for Bluetooth LE on iPhone or desktop Chrome for serial.' :
+    'Use Safari with beacio enabled for Bluetooth LE on iPhone, or desktop Chrome for serial.' :
     'Adapter connections require HTTPS or a trusted local address.', 'error');
 }
 showMode();

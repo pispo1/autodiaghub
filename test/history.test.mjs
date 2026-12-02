@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  compareScans, deleteReading, listReadings, makePsaReading, makePsaScan, makeReading, rawExchangeFile, saveReading,
+  compareScans, deleteReading, historyBackupFile, importHistoryBackup, listReadings, makePsaReading, makePsaScan,
+  makeReading, rawExchangeFile, saveReading,
   scanBaselines, scanSummary, traceSession, trendFor,
 } from '../dist/history.mjs';
 import { createSessionTrace, readSessionTrace, saveSessionTrace, sessionTraceFile, sessionTraceKey } from '../dist/session-trace.mjs';
@@ -60,6 +61,61 @@ test('persists readings separately, reloads newest first, and deletes only the c
   deleteReading(storage, 'unrelated');
   assert.deepEqual(listReadings(storage), [{ ...second, key: secondKey }]);
   assert.equal(storage.getItem('unrelated'), 'keep');
+});
+
+test('backs up all reading types and merges by saved ID without duplicating or overwriting records', () => {
+  const source = memoryStorage();
+  const existing = makeReading({ modeId: '03' }, { protocol: 'CAN', codes: [] }, 10);
+  const existingKey = saveReading(source, existing);
+  saveReading(source, makePsaReading({
+    vehicle: 'B78', variant: 'Phase 2', ecu: 'BECB', model: 'BECB_GEN2', protocol: 'KWP-PSA2000',
+    exchanges: [{ request: '21C1', response: '61 C1 37 43 00 C9 02\r' }],
+  }, [{ label: 'Battery temperature', value: '15 °C' }], 20));
+  saveReading(source, makePsaScan({
+    vehicle: 'B78', variant: 'Phase 2', variantId: 'phase2', adapter: 'Test adapter', firmware: '1.0',
+    time: 30, outcome: 'stopped', total: 1, ecus: [],
+  }));
+  source.setItem(sessionTraceKey, '{}');
+  const backup = historyBackupFile(source, 100);
+  assert.match(backup.name, /^autodiaghub-history-.*\.json$/);
+
+  const destination = memoryStorage();
+  const localReading = liveReading(40, '1100 rpm');
+  const localKey = saveReading(destination, localReading);
+  destination.setItem(existingKey, JSON.stringify(existing));
+  const imported = importHistoryBackup(destination, backup.contents);
+  assert.equal(imported.imported, 2);
+  assert.equal(imported.skipped, 1);
+  assert.deepEqual(listReadings(destination), [{ ...localReading, key: localKey }, ...listReadings(source)]);
+  assert.equal(destination.getItem(sessionTraceKey), null);
+  assert.deepEqual(importHistoryBackup(destination, backup.contents), {
+    imported: 0, skipped: 3, remaining: 0, firstKey: undefined,
+  });
+});
+
+test('rejects invalid backups before saving and retries cleanly after storage fills', () => {
+  const source = memoryStorage();
+  saveReading(source, liveReading(10, '1100 rpm'));
+  saveReading(source, liveReading(20, '1200 rpm'));
+  const backup = historyBackupFile(source);
+  const destination = memoryStorage();
+  const invalid = JSON.parse(backup.contents);
+  invalid.readings[1].key = sessionTraceKey;
+  assert.throws(() => importHistoryBackup(destination, JSON.stringify(invalid)), /invalid saved reading/);
+  assert.equal(destination.length, 0);
+  assert.throws(() => importHistoryBackup(destination, '{'), /not valid JSON/);
+  assert.throws(() => importHistoryBackup(destination, '{"version":2}'), /supported AutoDiagHub history/);
+  const save = destination.setItem;
+  destination.setItem = (key, value) => {
+    if (destination.length) throw new Error('Storage full');
+    save(key, value);
+  };
+  const first = importHistoryBackup(destination, backup.contents);
+  assert.deepEqual([first.imported, first.skipped, first.remaining], [1, 0, 1]);
+  destination.setItem = save;
+  const second = importHistoryBackup(destination, backup.contents);
+  assert.deepEqual([second.imported, second.skipped, second.remaining], [1, 1, 0]);
+  assert.deepEqual(listReadings(destination), listReadings(source));
 });
 
 test('keeps freeze-frame and sensor context and excludes support maps from history', () => {

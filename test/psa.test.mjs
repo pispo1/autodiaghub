@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   clearPsaDtcs, decodePsaDtcs, decodePsaParameter, ecuIdentificationIds, parsePsaResponse,
-  readPsaDtcs, readPsaParameters, scanPsaEcus,
+  readPsaDtcs, readPsaParameters, runCanCommandBatch, scanPsaEcus,
 } from '../dist/psa.mjs';
 import { diagnosticPinout } from '../dist/psa-view.mjs';
 
@@ -40,6 +40,34 @@ function adapter(reads) {
   };
 }
 
+test('raw PSA commands preserve the replies and restore ECU and adapter settings', async () => {
+  const session = adapter(new Map([
+    ['75D/1003', '65D 02 50 03\r'],
+    ['75D/22F080', '65D 04 62 F0 80 01\r'],
+    ['75D/1001', '65D 02 50 01\r'],
+  ]));
+  const exchanges = [];
+  await runCanCommandBatch(session, 'at sh 75d\r\nAT CRA 65D\nAT V1\n10 03\n22 F0 80', (...args) => exchanges.push(args));
+  assert.deepEqual(exchanges, [
+    ['ATSH75D', 'OK'], ['ATCRA65D', 'OK'], ['ATV1', 'OK'],
+    ['1003', '65D 02 50 03\r'], ['22F080', '65D 04 62 F0 80 01\r'], ['1001', '65D 02 50 01\r'],
+  ]);
+  assert.deepEqual(session.commands.slice(-7), ['1001', 'ATD', 'ATM0', 'ATE0', 'ATH0', 'ATCAF1', 'ATTP0']);
+});
+
+test('raw PSA commands block writes up front and stop when session start is unacknowledged', async () => {
+  const session = adapter(new Map());
+  const route = 'AT SH 6BC\nAT CRA 69C\n';
+  await assert.rejects(runCanCommandBatch(session, route + '81\n21 80\n14 FF 00', () => {}), /Unsupported read-only command/);
+  assert.deepEqual(session.commands, []);
+  const exchanges = [];
+  await assert.rejects(runCanCommandBatch(session, route + '81\n21 80', (...args) => exchanges.push(args)),
+    /did not acknowledge 81/);
+  assert.deepEqual(exchanges.slice(-2), [['81', 'NO DATA'], ['82', 'NO DATA']]);
+  assert.equal(session.commands.includes('2180'), false);
+  assert.equal(session.commands.at(-1), 'ATTP0');
+});
+
 test('bundles both Picasso generations and the exact ECU routes from a pinned revision', () => {
   assert.match(catalog.revision, /^[a-f0-9]{40}$/);
   assert.deepEqual(catalog.vehicles.filter(({ variants }) => variants.some(({ scanAvailable }) => scanAvailable))
@@ -53,7 +81,8 @@ test('bundles both Picasso generations and the exact ECU routes from a pinned re
         const model = catalog.models[key];
         assert.ok(ecu.modelNames.includes(name));
         assert.match(model.probe, /^(22[0-9A-F]{4}|21[0-9A-F]{2})$/);
-        assert.ok(model.parameters.every(({ kind }) => ['live', 'identification'].includes(kind)));
+      assert.ok(model.parameters.every(({ kind, source }) =>
+        ['live', 'identification', 'counter', 'other', 'config'].includes(kind) && /^(?:dids|lids)\/.+\.yml$/.test(source)));
         assert.ok(!Object.hasOwn(model, 'security_access'));
       }
     }
@@ -74,6 +103,25 @@ test('bundles all pinned PSA-RE vehicle files and variants without widening live
   assert.ok(berlingo.aliases.includes('Toyota Proace City'));
   assert.ok(berlingo.variants[0].ecus.some(({ id }) => id === 'BSI'));
   assert.equal(catalog.vehicles.find(({ code }) => code === 'TPV').variants[0].ecus.length, 0);
+});
+
+test('exposes six B78 Phase 2 CAN address conflicts as offline definitions', () => {
+  const expected = [
+    ['HDC', 'VCI', '742/642', '6C8/628'],
+    ['EMF', 'EMF_DGT_LVDS_BD', '765/665', '743/643'],
+    ['CDPL', 'CDPL_UDS_HELLA', '74A/64A', '730/710'],
+    ['ADDGO', 'PADDGO_INERGY', '775/675', '731/711'],
+    ['ESV', 'MOTED_UDS', '779/679', '730/710'],
+    ['ESV', 'MOTEV_UDS', '779/679', '730/710'],
+  ];
+  const references = phase2.ecus.flatMap((ecu) =>
+    (ecu.referenceModels || []).map(({ name, key, nodeRequestId, nodeResponseId }) => {
+      const model = catalog.models[key];
+      assert.equal(ecu.models.some((live) => live.key === key), false);
+      assert.ok(model.parameters.some(({ id }) => id === 'F080'));
+      return [ecu.id, name, nodeRequestId + '/' + nodeResponseId, model.requestId + '/' + model.responseId];
+    }));
+  assert.deepEqual(references, expected);
 });
 
 test('reassembles addressed CAN frames and rejects incomplete or wrong-address replies', () => {

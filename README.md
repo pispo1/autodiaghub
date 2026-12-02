@@ -1,8 +1,10 @@
 # AutoDiagHub
 
-AutoDiagHub is a planned offline-first web app for vehicle diagnostics using an iPhone, the Bluefy browser, and an ELM327-compatible OBD-II adapter. The Citroën C4 Picasso is the first vehicle to validate.
+AutoDiagHub is an offline-first web app for vehicle diagnostics using an iPhone and an ELM327-compatible OBD-II adapter. On iPhone, the reported working setup uses Safari with the beacio extension. The Citroën C4 Picasso is the first vehicle to validate.
 
 ## App sections
+
+Use the bottom bar on phones or the top selector on desktop to switch between **Adapter**, **OBD-II**, **PSA**, and **History**.
 
 | Section | What it does |
 | --- | --- |
@@ -16,9 +18,15 @@ The static app in `dist/` implements ELM327 Health, General OBD-II, and PSA Diag
 
 Use **Download session trace** in the connection panel to export the current or most recent adapter session as JSON. It includes all adapter command attempts and replies, errors and any received partial reply, timestamps, and the operations that generated them. This includes health checks, scans and retries, and readings you did not manually save. The browser retains the latest trace for offline download after disconnecting or reopening the app. The trace contains the original adapter text, including any vehicle identifiers returned by a diagnostic request.
 
+To recover a result you forgot to save, choose **Replay session** from **Adapter** or open **History → Replay session trace**. Open the latest local session or a previously downloaded trace file, select an operation, and choose **Save to history** when a result is available. Replay works offline and uses only the recorded replies. Older traces can recover supported OBD-II and PSA results when their recorded commands match the decoder. Other operations remain available as raw exchanges.
+
+Choose **Browse in diagnostic tabs** under **History → Replay session trace** to review recorded operations in **OBD-II** and **PSA**. It uses the open trace or the latest local session, and opens a file picker when neither is available. Selecting an ECU scan shows the detected count and ECU names. In PSA, choose **All scanned ECUs** to see every outcome or select an individual ECU. Use **Back to trace** for the session timeline, or **Return to live diagnostics** to leave the recorded view.
+
 In **General OBD-II**, choose a service mode and start a read. For parameterized modes, use **Find supported IDs** to list the identifiers the vehicle reports, enter a known hexadecimal ID, or select **Read all supported** to query each advertised ID once. For freeze-frame data, choose a frame number. Common parameters are decoded with units, and data without a decoder is shown as hexadecimal. Modes `$04` and `$08` provide descriptions only.
 
 Select **Save reading** after a successful read to keep a timestamped copy in this browser's local storage. **Saved readings** groups records by date and lets you filter by mode or ECU. Open a record to view or delete it. For comparable live readings, history shows a trend once two or more samples are saved. A disconnected adapter leaves the last displayed result visible with its original read time. Readings stay in the browser that saved them and are removed if its site data is cleared.
+
+In **History**, select **Export history** to download a JSON backup of all saved OBD-II readings, PSA ECU snapshots and PSA scans, including any raw exchanges they contain. Use **Import history** to open that backup on the same device or in another browser. Import keeps existing history and skips entries already saved. Both actions work offline.
 
 In **Saved readings**, select a new OBD-II reading or PSA ECU snapshot and tap **Download raw exchange** to save a JSON file with the ordered adapter commands, original response text, and any recorded command errors. **View raw exchange** opens the same data in the app. **Copy raw reply** copies the responses to the diagnostic requests, with a selectable text field if direct copying is unavailable. Earlier readings still show their saved results, with raw exchanges available for recordings made after this feature was added.
 
@@ -26,24 +34,30 @@ In **Saved readings**, select a new OBD-II reading or PSA ECU snapshot and tap *
 
 1. Open **PSA Diagnostics** and use **Find a vehicle** to search by make, model, alternate name, or project code. The offline catalog includes 155 variants from all 118 vehicle files in the pinned PSA-RE snapshot. The app restores your selection in the same browser.
 2. The **Diagnostic connector** card shows the pinout for the selected variant, with its source and a note if the guidance is only documented for the architecture. Variants marked **Catalog only** show the ECU inventory where PSA-RE provides one. For the four C4 Picasso profiles marked **Scan available**, connect the adapter with the car parked and tap **Scan ECUs**. The progress shows how many ECUs were checked and how many replied. **Stop after current ECU** keeps the completed probes. Select **Include fault codes** before scanning to read faults where a single supported model matches.
-3. Filter **ECU scan results** by response and tap a module to open it. Use **Retry this ECU** to check one module again. For a responding ECU, choose its model if several candidates match, then tap **Read fault codes** or open **ECU parameters**. The parameter bar shows the selection count and offers **Clear selection** and **Read selected**. Supported UDS models show active or confirmed DTCs with status flags, and supported PSA KWP models show DTCs with their raw status byte.
+3. Filter **ECU scan results** by response and tap a module to open it. Use **Retry this ECU** to check one module again. **Overview** shows the CAN route, protocol, and identification confidence. A unique part-reference match for the selected vehicle identifies the ECU model and software variant. When several profiles remain possible, choose one before opening **Parameters** or using **Read fault codes**. Supported UDS models show active or confirmed DTCs with status flags, and supported PSA KWP models show DTCs with their raw status byte.
 4. Tap **Save ECU snapshot** to keep the results with the vehicle, variant, and ECU model. Find them offline under **Saved readings → PSA ECU snapshots**.
 5. After a successful DTC read, select **Clear ECU DTCs** if the selected model documents clearing. The confirmation names the ECU and explains which data may be erased. The app sends one clear request and rereads that ECU to report the result.
 
 ECU fault freeze-frame reads and hardware verification of per-ECU DTC operations are pending.
 
-When a responding ECU has documented identification fields, tap **Identify ECU** to read the available part numbers, supplier, and software references. The response header shows the CAN route and labels the model as unconfirmed. Expand a reading’s response details to see the request, reassembled payload, and how the app decoded the fields. New ECU snapshots keep these details available offline.
+Tap **Identify ECU** to read the references documented for the selected model. Expand a parameter’s result for raw hexadecimal and decimal values, field interpretations, and a link to the exact PSA-RE definition. **Raw data** shows the last operation’s adapter exchanges and decodes pasted KWP `21` or UDS `22` payloads offline under the selected definition. **Definitions** lists the pinned sources, services, sessions, and data identifiers. **History** shows saved parameter readings for the same vehicle profile and ECU model.
+
+Open **Configuration** on a detected ECU to read its stored settings. Select records and tap **Read configuration**. This includes records PSA-RE marks as readable and writable, using only their documented read service. For BECB_GEN2, record `$B2` includes the configured battery technology and capacity. [BECB_GEN2 configuration definition](https://github.com/prototux/PSA-RE/blob/67f7581e7622410efdbb29c7eda3b86982b9b450/diag/AEE2010.ev/BECB/BECB_GEN2/lids/B2.yml)
+
+For **C4 SpaceTourer → Phase 2 → BECB**, the reference capture’s `21 D7` response matches software variant `B78_V4` through reference `9814653780`. PSA-RE describes `21 D0` as the equipment part number and `21 D8` as the software edition. On the captured `21 C1` reply, the documented fields give **15 °C** and **67%**. The `21 C2` fields give **0.02 A** and **4 Ah**. These results are marked partial because the replies contain more bytes than the published layouts describe. [BECB_GEN2 definitions](https://github.com/prototux/PSA-RE/tree/67f7581e7622410efdbb29c7eda3b86982b9b450/diag/AEE2010.ev/BECB/BECB_GEN2)
 
 Use **Save scan** to keep the vehicle profile, adapter firmware, scan progress and outcomes, and ordered adapter exchanges. You can save stopped scans and scans where no ECU responds. Open **Saved readings → PSA ECU scans** to download the report or compare it with an earlier scan of the same profile. Fault-code changes are shown where both scans read codes from the same model. Older scans retain any pin label recorded at the time and can be compared with other scans carrying the same label.
 
-The [bundled PSA-RE catalog](dist/psa/NOTICE.txt) is generated with [`scripts/build-psa-catalog.rb`](scripts/build-psa-catalog.rb) from the [pinned PSA-RE revision](https://github.com/prototux/PSA-RE/tree/67f7581e7622410efdbb29c7eda3b86982b9b450). To regenerate it, pass the local PSA-RE checkout and its full revision to the script.
+The [bundled PSA-RE catalog](dist/psa/NOTICE.txt) is generated from a local checkout or a pinned source archive. To update it, run `ruby scripts/build-psa-catalog.rb /path/to/PSA-RE FULL_COMMIT_SHA`, review the route and definition changes, run `node --test`, and update the service worker cache version and attribution if the revision changes. [Pinned PSA-RE revision](https://github.com/prototux/PSA-RE/tree/67f7581e7622410efdbb29c7eda3b86982b9b450)
 
 ### Connect an adapter
 
-- On **iPhone**, open AutoDiagHub in Bluefy, tap **Connect via Bluetooth LE**, and select an ELM327 adapter that exposes a compatible BLE GATT interface. The Vgate iCar Pro 2S appears as **IOS-Vlink**. Leave **BLE service UUID** blank to use automatic detection. [Bluefy documentation](https://bluefy.app/) · [iCar Pro 2S GATT report](https://github.com/dala318/obd2_ble/issues/23)
+- On **iPhone**, enable the beacio extension in Safari and open AutoDiagHub over HTTPS. Tap **Connect via Bluetooth LE** and select your BLE adapter. The Vgate iCar Pro 2S appears as **IOS-Vlink**. Leave **BLE service UUID** blank to use automatic detection. [beacio setup](https://beacio.com/setup) · [iCar Pro 2S GATT report](https://github.com/dala318/obd2_ble/issues/23)
 - In **desktop Chrome**, pair a Bluetooth Classic SPP adapter in your computer’s Bluetooth settings or plug in a USB serial ELM327 adapter. Tap **Connect via serial** and choose the adapter’s port. The default baud rate is **38400**. If your adapter specifies a different rate, set it under **ELM327 Health and settings** before connecting. [Chrome Bluetooth Classic support](https://developer.chrome.com/blog/serial-over-bluetooth/) · [Chrome Web Serial guide](https://developer.chrome.com/docs/capabilities/serial)
 
 Both connection options work with ELM327 Health, General OBD-II, PSA Diagnostics, and session trace exports. Physical serial adapter testing is pending.
+
+Open **Adapter → Raw diagnostic commands** to test a CAN route or diagnostic session. Paste one command per line for one ECU and select **Run commands**. The parking assistance example targets `75D → 65D` and reads `22 F0 80` after opening a session with `10 03`. Run the example with `AT V0` and again with `AT V1` to test variable-length frames if your adapter supports it. The panel shows raw replies, including `NO DATA`. Use **Download session trace** to export the run.
 
 ### Run locally
 
@@ -57,20 +71,20 @@ Open `http://127.0.0.1:8000/` on the same computer. Run `node --test` from the r
 
 1. In the repository's Pages settings, set **Build and deployment → Source** to **GitHub Actions**. With **Deploy from a branch** and **/(root)** selected, GitHub publishes the repository root and the app is served at `/autodiaghub/dist/`. [AutoDiagHub Pages settings](https://github.com/pispo1/autodiaghub/settings/pages) · [GitHub Pages setup](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
 2. Commit the app in `dist/` and the [deployment workflow](.github/workflows/pages.yml), then push to `main`. The workflow publishes the contents of `dist/` on each push to `main` after Pages is configured.
-3. Once the deployment succeeds, open the project URL in Bluefy. [GitHub Actions runs](https://github.com/pispo1/autodiaghub/actions) · [AutoDiagHub on GitHub Pages](https://pispo1.github.io/autodiaghub/)
+3. Once the deployment succeeds, open the project URL in Safari with beacio enabled. [GitHub Actions runs](https://github.com/pispo1/autodiaghub/actions) · [AutoDiagHub on GitHub Pages](https://pispo1.github.io/autodiaghub/)
 
 When updating cached app files, bump the cache version in [`dist/sw.js`](dist/sw.js) so existing installations pick up the new files.
 
-In Bluefy, tap **Refresh app** beside **App cached** while online to download the latest published files and reload. If the download fails, you can keep using the cached version. Saved readings, scans, and ECU snapshots remain available.
+Tap **Refresh app** beside **App cached** while online to download the latest published files and reload. If the download fails, you can keep using the cached version. Saved readings, scans, and ECU snapshots remain available.
 
 ### Test on the iPhone
 
-1. Serve the contents of `dist/` from an HTTPS URL reachable by the iPhone and open it in Bluefy. The app is ready for an offline test once it shows **App cached**.
+1. Serve the contents of `dist/` from an HTTPS URL reachable by the iPhone and open it in Safari with beacio enabled. The app is ready for an offline test once it shows **App cached**.
 2. With the car parked and the ignition on, connect the adapter. Automatic detection tries BLE service UUIDs `18F0`, `FFF0`, `FFE0`, and Nordic UART. If necessary, enter the adapter's documented service UUID under **ELM327 Health and settings**. The service must expose an identifiable command writer and response notifier.
 3. Under **ELM327 Health and settings**, tap **Check generic OBD-II** to see the reported firmware version, identification reply, supply voltage, active protocol and protocol code, and the raw OBD-II PID `$00` reply. Then open **General OBD-II**, select **$03 · Stored trouble codes**, and tap **Read stored codes**.
-4. Close the page, disable Wi-Fi and cellular data, leave Bluetooth enabled, and reopen the same URL in Bluefy. Reconnect and repeat the read.
+4. Close the page, disable Wi-Fi and cellular data, leave Bluetooth enabled, and reopen the same URL in Safari. Reconnect and repeat the read.
 
-Compatibility with the specific adapter, the C4 Picasso, and offline reopening in Bluefy still needs device testing.
+A user reported that AutoDiagHub works in Safari with beacio. Offline reopening and the B78 BECB live diagnostic flow remain to be verified on that setup.
 
 ## Project references
 

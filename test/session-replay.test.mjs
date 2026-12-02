@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { traceSession } from '../dist/history.mjs';
+import { readGeneralOBD } from '../dist/modes.mjs';
+import { readPsaParameters, scanPsaEcus } from '../dist/psa.mjs';
+import { recoverReplayReading, replayEntries, replayOperationName, replayPreview } from '../dist/session-replay.mjs';
+
+const startedAt = '2026-01-01T10:00:00.000Z';
+const catalog = JSON.parse(readFileSync(new URL('../dist/psa/catalog.json', import.meta.url)));
+const b78 = catalog.vehicles.find(({ code }) => code === 'B78').variants.find(({ id }) => id === 'phase2');
+const becb = b78.ecus.find(({ id }) => id === 'BECB');
+const key = becb.models[0].key;
+
+function fixture(name, replies, context) {
+  const session = traceSession({
+    async command(command) { return replies[command] ?? (command.startsWith('AT') ? 'OK' : 'NO DATA'); },
+  });
+  return { session, entry: { name, startedAt, context, exchanges: session.exchanges } };
+}
+
+test('recovers unsaved OBD-II results from legacy exchanges without a vehicle session', async () => {
+  const { session, entry } = fixture('Reading mode $01', {
+    '010C': '41 0C 0F A0\r', ATDPN: 'A6', ATDP: 'ISO 15765-4 CAN',
+  });
+  await readGeneralOBD(session, { modeId: '01', identifier: '0C' });
+  const reading = await recoverReplayReading(entry);
+  assert.equal(reading.identifier, '0C');
+  assert.deepEqual(reading.rows, [{ label: 'Engine speed', value: '1000 rpm' }]);
+  assert.equal(reading.exchanges.find(({ request }) => request === '010C').response, '41 0C 0F A0\r');
+  assert.equal(await recoverReplayReading({ ...entry, exchanges: entry.exchanges.slice(0, -1) }), null);
+});
+
+test('uses recorded support discovery for an unsaved OBD-II batch', async () => {
+  const { session, entry } = fixture('Finding supported identifiers', {
+    '0100': '41 00 00 10 00 00', '010C': '41 0C 0F A0', ATDPN: '6', ATDP: 'CAN',
+  });
+  await readGeneralOBD(session, { modeId: '01', readAll: true });
+  const batch = await recoverReplayReading(entry);
+  assert.equal(batch.batch, true);
+  assert.deepEqual(batch.rows, [{ label: '$0C · Engine speed', value: '1000 rpm' }]);
+});
+
+test('recovers documented PSA parameters and completed scan probes from legacy traces', async () => {
+  const replies = {
+    '10C0': '604 02 50 C0', '1081': '604 02 50 81',
+    '21C1': '604 07 61 C1 37 43 00 C9 02', '21D7': '604 07 61 D7 98 14 65 37 80',
+  };
+  const context = { vehicle: 'B78', variant: 'phase2', ecu: 'BECB', model: key };
+  const parameters = fixture('Reading 1 selected parameters', replies, context);
+  await readPsaParameters(parameters.session, catalog.models[key], ['C1']);
+  const reading = await recoverReplayReading(parameters.entry, catalog, 'Test adapter');
+  assert.equal(reading.rows[0].value, '15 °C');
+  assert.equal(reading.explanations[0].revision, catalog.revision);
+  const scan = fixture('Scanning ECUs', replies, context);
+  await scanPsaEcus(scan.session, { ecus: [becb] }, catalog.models, () => {}, { project: 'B78' });
+  // The legacy scan parser requires the recorded probes to match the selected profile in order.
+  assert.equal(await recoverReplayReading(scan.entry, catalog, 'Test adapter'), null);
+  const fullScan = fixture('Scanning ECUs', replies, context);
+  await scanPsaEcus(fullScan.session, b78, catalog.models, () => {}, { project: 'B78' });
+  const recoveredScan = await recoverReplayReading(fullScan.entry, catalog, 'Test adapter');
+  assert.equal(recoveredScan.outcome, 'complete');
+  assert.equal(recoveredScan.ecus.find(({ id }) => id === 'BECB').identity.variant, 'B78_V4');
+  const legacy = { ...fullScan.entry, name: 'Scanning ECUs · 0 of 32 checked · 0 responded · 0 identified' };
+  assert.equal(replayOperationName(legacy), 'ECU scan');
+  const total = b78.ecus.filter(({ models }) => models.length).length;
+  assert.match(replayPreview(await recoverReplayReading(legacy, catalog, 'Test adapter'))[0].value,
+    new RegExp('^' + total + ' of ' + total + ' checked'));
+  const end = legacy.exchanges.findIndex(({ request }) => request === '1081') + 1;
+  assert.ok(end > 1);
+  const interrupted = await recoverReplayReading({ ...legacy, exchanges: legacy.exchanges.slice(0, end) }, catalog, 'Test adapter');
+  assert.equal(interrupted.outcome, 'interrupted');
+  assert.ok(interrupted.ecus.length < total);
+  assert.deepEqual(replayPreview(interrupted).slice(1), [
+    { label: 'Detected ECUs', value: '1' },
+    { label: becb.name + ' (BECB)', value: 'Identification reply' },
+  ]);
+});
+
+test('preserves operation boundaries, raw errors, and snapshots stored by newer traces', async () => {
+  const snapshot = { modeId: '03', protocol: 'CAN', time: Date.parse(startedAt), codes: [] };
+  const exchanges = [{ request: '03', response: '43 00' }, { request: 'ATI', error: 'Disconnected', partialResponse: 'ELM' }];
+  const trace = { version: 1, adapter: 'Test adapter', startedAt, exchanges,
+    operations: [{ name: 'Reading mode $03', startedAt, firstExchange: 0, exchangeCount: 1, reading: snapshot },
+      { name: 'Checking adapter', startedAt, firstExchange: 1 }] };
+  const [first, second] = replayEntries(trace);
+  assert.deepEqual(await recoverReplayReading(first), { ...snapshot, exchanges: exchanges.slice(0, 1) });
+  assert.deepEqual(second.exchanges, exchanges.slice(1));
+  assert.equal(await recoverReplayReading(second), null);
+  assert.throws(() => replayEntries({ ...trace, operations: [{ ...trace.operations[0], exchangeCount: 3 }] }),
+    /invalid operation boundaries/);
+});

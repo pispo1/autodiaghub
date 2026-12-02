@@ -4,6 +4,15 @@
 
 ### Added
 
+- Added **Raw diagnostic commands** in the Adapter tab for read-only UDS and KWP probes, CAN framing checks, and raw replies in the session trace.
+
+- Added offline definitions for six B78 Phase 2 ECUs and displayed both documented CAN address pairs where PSA-RE disagrees.
+
+- Added a **Configuration** panel for reading stored ECU settings, including BECB battery technology and capacity.
+- Added offline session replay to view recorded commands and recover readings that were never saved.
+- Added read-only OBD-II and PSA tab views for imported or locally recorded sessions.
+- Added offline JSON backup and restore for all saved readings, ECU snapshots, and scans.
+- Added a bottom section bar on phones and a top section selector on desktop.
 - Initial AutoDiagHub documentation covering the proposed architecture, project status, technical decisions, and agent instructions.
 - Static diagnostics app with BLE adapter discovery, ELM327 health checks, a read-only generic stored-code scan, and offline caching.
 - GitHub Actions workflow to publish the static app to GitHub Pages.
@@ -21,12 +30,17 @@
 - Sticky parameter controls, connection-aware reading timestamps, ECU scan filters and retry, and date-grouped history with raw reply copying.
 - Session-wide JSON downloads with timestamped commands, responses, and errors across all diagnostic screens.
 - Desktop Web Serial connections for Bluetooth Classic SPP and USB serial ELM327 adapters, with a configurable baud rate.
+- ECU software variant matching from vehicle-specific PSA-RE references, including the B78 Phase 2 BECB_GEN2 capture.
+- Per-ECU overview, definition links, saved parameter history, and offline KWP/UDS payload decoding with raw hex and decimal output.
 
 ### Changed
+
+- Documented Safari with the beacio extension as the reported working iPhone setup and updated the connection prompts.
 
 - Replaced the manual scan pin selector with vehicle-specific diagnostic pinout guidance and removed cross-pin scan comparisons.
 
 - Moved adapter details into the connection card and displayed vehicle replies separately from Bluetooth connection status.
+- Parameter reads show documented conversions, preserve extra reply bytes, and label partial, undefined, and invalid results.
 
 - Defined the first milestone as offline-capable, read-only diagnostics for a Citroën C4 Picasso using Bluefy on iPhone and an ELM327-compatible BLE adapter.
 - Documented Stethos as the project's starting point and an optional reference.
@@ -35,4 +49,7 @@
 
 ### Fixed
 
+- Show the count and names of detected ECUs when a recorded scan is selected. Older incomplete traces show any completed probes that can be recovered.
+- Removed the initial ECU scan progress from replay labels. Replayed scan results show the recorded totals.
+- Made **Browse in diagnostic tabs** visible before opening a trace.
 - Automatically select the Vgate iCar Pro 2S BLE command and response characteristics when its service exposes extra channels.
