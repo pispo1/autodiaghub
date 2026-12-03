@@ -4,6 +4,9 @@
 
 ### Added
 
+- Displayed the app version in the header and added **Clear saved history** for saved readings, ECU snapshots, and scans.
+- Added an opt-in B78 Phase 2 scan pass for additional read-only ECU routes and part-reference matching.
+- Added the experimental VCI extended-address route to the B78 Phase 2 scan option and session exports.
 - Added **Raw diagnostic commands** in the Adapter tab for read-only UDS and KWP probes, CAN framing checks, and raw replies in the session trace.
 
 - Added offline definitions for six B78 Phase 2 ECUs and displayed both documented CAN address pairs where PSA-RE disagrees.
@@ -34,6 +37,8 @@
 - Per-ECU overview, definition links, saved parameter history, and offline KWP/UDS payload decoding with raw hex and decimal output.
 
 ### Changed
+
+- Live PSA scans use variable framing for identification. The documented extended-session fallback and optional UDS session comparison remain available. Older fixed-framing traces still replay.
 
 - PSA scans now compare fixed and variable CAN framing for every probe, plus a documented extended UDS session, even after an earlier success. KWP retains its HAB/IS session commands in both framing modes.
 - ECU overviews, saved scans, History and trace exports retain per-scenario results. Later ECU reads reuse a successful connection profile, and scans stop with partial results if an acknowledged session cannot be closed. Existing trace replay remains supported.

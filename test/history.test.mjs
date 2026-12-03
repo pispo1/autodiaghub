@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  compareScans, deleteReading, historyBackupFile, importHistoryBackup, listReadings, makePsaReading, makePsaScan,
+  clearSavedReadings, compareScans, deleteReading, historyBackupFile, importHistoryBackup, listReadings, makePsaReading, makePsaScan,
   makeReading, rawExchangeFile, saveReading,
   scanBaselines, scanRows, scanSummary, traceSession, trendFor,
 } from '../dist/history.mjs';
@@ -61,6 +61,29 @@ test('persists readings separately, reloads newest first, and deletes only the c
   deleteReading(storage, 'unrelated');
   assert.deepEqual(listReadings(storage), [{ ...second, key: secondKey }]);
   assert.equal(storage.getItem('unrelated'), 'keep');
+});
+
+test('clears saved history across all modes, including unreadable records, and preserves other stored data', () => {
+  const storage = memoryStorage();
+  saveReading(storage, liveReading(10, '1100 rpm'));
+  storage.setItem(sessionTraceKey, '{}');
+  saveReading(storage, makePsaReading({
+    vehicle: 'B78', variant: 'Phase 2', ecu: 'BECB', model: 'BECB_GEN2', protocol: 'KWP-PSA2000',
+  }, [{ label: 'Battery temperature', value: '15 °C' }], 20));
+  storage.setItem('autodiaghub:reading:v1:corrupt', '{');
+  saveReading(storage, makePsaScan({
+    vehicle: 'B78', variant: 'Phase 2', variantId: 'phase2', adapter: 'Test adapter', firmware: '1.0',
+    time: 30, outcome: 'stopped', total: 1, ecus: [],
+  }));
+  storage.setItem('other-setting', 'keep');
+  assert.equal(listReadings(storage).length, 3);
+
+  clearSavedReadings(storage);
+  assert.deepEqual(listReadings(storage), []);
+  assert.equal(historyBackupFile(storage), null);
+  assert.equal(storage.length, 2);
+  assert.equal(storage.getItem(sessionTraceKey), '{}');
+  assert.equal(storage.getItem('other-setting'), 'keep');
 });
 
 test('backs up all reading types and merges by saved ID without duplicating or overwriting records', () => {

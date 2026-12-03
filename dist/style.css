@@ -16,6 +16,7 @@ body { margin: 0; }
 .topbar, main { width: min(100% - 2rem, 60rem); margin-inline: auto; }
 .topbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .65rem 1rem; padding-block: calc(1.15rem + env(safe-area-inset-top)) 1.15rem; border-bottom: 1px solid var(--line); }
 .brand { display: flex; align-items: center; gap: .65rem; font-weight: 720; }
+.app-version { color: var(--muted); font-weight: 500; }
 .brand-mark, code { font-family: ui-monospace, monospace; }
 .brand-mark { padding: .3rem .42rem; border: 1px solid #497565; border-radius: .35rem; color: var(--accent); font-size: .82rem; }
 .offline { color: var(--muted); font-size: .875rem; text-align: right; }

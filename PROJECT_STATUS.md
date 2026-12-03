@@ -12,7 +12,14 @@ The supplied B78 Phase 2 / Vgate iCar Pro 2S trace retains 10 automatic responde
 - [x] Preserve scenario states, routes, replies, errors and exchange ranges in exports; display results live and in History.
 - [x] Reuse an identification-capable connection profile for later reads and confirmed clear operations on the same live connection.
 - [x] Verify synthetic early-success continuation, variable-only and extended-only responders, duplicate identity matches, unsupported framing, negative session replies, keep-alives, session cleanup, stop boundaries, partial reports, History retention, and legacy/new replay.
-- [ ] Run the new automatic comparison scan on the target B78 and review all scenario outcomes before deciding whether variable DLC can become the default.
+- [x] Review a full B78 Phase 2 comparison with 19 responders. Nine replied only with variable DLC and every UDS responder could be reached in the default session under variable DLC.
+- [x] Simulate variable-only probing, UDS extended-session fallback, KWP session-only replies, and replay of current and earlier fixed-framing traces.
+- [x] Verify that the opt-in B78 Phase 2 pass checks each candidate route once and distinguishes shared-address replies by part reference.
+- [x] Simulate the VCI extended-address probe, including segmented reassembly, selector mismatch, setup rejection, adapter cleanup, and trace replay with and without VCI.
+- [x] Verify the VCI result in mobile Chrome and in the downloaded session trace using simulated BLE replies.
+- [ ] Run **Check additional ECU routes** on the target B78 and review the returned references and session trace.
+- [ ] Verify extended addressing on the Vgate iCar Pro 2S and check the VCI reply selector on the target B78.
+- [ ] Verify the faster default scan on the target vehicle with the same adapter and connection setup.
 - [ ] Test AAS with variable framing and default-session identification separately from extended-session identification.
 
 Validation: `node --test` passes all six test files. Applicable acceptance cases checked include generic read-only support checks and valid/empty/invalid/disconnected replies, distinct scan outcomes, single-target confirmed clears with a fresh read and follow-up, and restored adapter settings. The automated comparison itself remains unverified on hardware; offline reopening remains pending.
@@ -49,6 +56,7 @@ Validation for this change: all four synthetic test suites pass (`node --test`),
 - [x] Expand General OBD-II to show mode descriptions, support status, and returned data by service.
 - [x] Save selected General OBD-II readings locally and review them offline, with trends for comparable live readings.
 - [x] Back up and restore saved OBD-II readings, PSA snapshots and scans using offline JSON export and import.
+- [x] Display the app version in the header and clear all saved readings after confirmation. Verified the version after an offline reload and both canceling and confirming deletion in simulated mobile Chrome.
 - [x] Read all advertised identifiers in the selected generic mode and download raw exchanges from newly saved OBD-II readings and PSA ECU snapshots.
 - [x] Download the latest adapter session with timestamped exchanges from all diagnostic sections.
 - [x] Replay session files offline and save recovered readings, ECU snapshots, and scans to History.

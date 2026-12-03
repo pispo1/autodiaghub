@@ -19,8 +19,26 @@ const validScenario = attempt => validConnectionProfile(attempt) && typeof attem
   optionalText(attempt.error) && (attempt.rejected === undefined ||
     (Number.isInteger(attempt.rejected) && attempt.rejected >= 0 && attempt.rejected <= 255));
 
+const additionalRouteStates = {
+  detected: 'Reference matched', unmatched: 'Reply received · reference unconfirmed', rejected: scanStateLabels.rejected,
+  invalid: scanStateLabels.invalid, 'no-reply': scanStateLabels['no-reply'],
+  unsupported: 'Adapter rejected route setup', error: 'Route check interrupted',
+};
+
+function validAdditionalRoute(route) {
+  return typeof route?.requestId === 'string' && typeof route.responseId === 'string' &&
+    typeof route.request === 'string' && typeof route.state === 'string' && Object.hasOwn(additionalRouteStates, route.state) &&
+    (route.extendedAddress === undefined ||
+      (typeof route.extendedAddress === 'string' && /^[0-9A-F]{2}$/.test(route.extendedAddress))) &&
+    optionalText(route.note) && Array.isArray(route.names) && route.names.every((name) => typeof name === 'string') &&
+    Array.isArray(route.matches) && route.matches.every((match) => typeof match?.name === 'string' &&
+      typeof match.reference === 'string' && optionalText(match.variant));
+}
+
 function validScan(scan) {
   return [scan.vehicle, scan.variant, scan.variantId, scan.adapter, scan.firmware].every(value => typeof value === 'string') &&
+    [undefined, 'variable', 'compare-sessions', 'quick', 'compare', 'legacy'].includes(scan.scanMode) &&
+    (scan.additionalRoutes === undefined || (Array.isArray(scan.additionalRoutes) && scan.additionalRoutes.every(validAdditionalRoute))) &&
     [undefined, '', '6/14', '3/8'].includes(scan.pinPair) && ['complete', 'stopped', 'interrupted'].includes(scan.outcome) &&
     Number.isInteger(scan.total) && scan.total > 0 && Array.isArray(scan.ecus) && scan.ecus.length <= scan.total &&
     scan.ecus.every(ecu => typeof ecu?.id === 'string' && typeof ecu.name === 'string' &&
@@ -96,7 +114,7 @@ export function scanSummary(scan) {
 }
 
 export function scanRows(scan) {
-  return scan.ecus.flatMap(({ name, id, state, rejected, faults, faultError, scenarios = [] }) => [{
+  const rows = scan.ecus.flatMap(({ name, id, state, rejected, faults, faultError, scenarios = [] }) => [{
     label: name + ' (' + id + ')',
     value: [scanStateLabels[state], rejected === undefined || state !== 'rejected' ? '' :
       'NRC $' + rejected.toString(16).toUpperCase().padStart(2, '0'),
@@ -108,6 +126,16 @@ export function scanRows(scan) {
       attempt.rejected === undefined ? '' : 'NRC $' + attempt.rejected.toString(16).toUpperCase().padStart(2, '0'),
       attempt.error].filter(Boolean).join(' · '),
   }))]);
+  return rows.concat(additionalRouteRows(scan.additionalRoutes));
+}
+
+export function additionalRouteRows(routes = []) {
+  return routes.map(({ names, requestId, responseId, extendedAddress, request, state, matches, note }) => ({
+    label: [names.join(' / '), '$' + requestId + ' → $' + responseId,
+      extendedAddress && 'L' + extendedAddress, '$' + request].filter(Boolean).join(' · '),
+    value: [additionalRouteStates[state], ...matches.map(({ name, reference, variant }) =>
+      [name, reference, variant].filter(Boolean).join(' · ')), note].filter(Boolean).join(' · '),
+  }));
 }
 
 export function compareScans(previous, selected) {
@@ -195,11 +223,18 @@ export function saveReading(storage, reading) {
   return key;
 }
 
-export function listReadings(storage) {
-  const readings = [];
+function readingKeys(storage) {
+  const keys = [];
   for (let index = 0; index < storage.length; index++) {
     const key = storage.key(index);
-    if (!key?.startsWith(keyPrefix)) continue;
+    if (key?.startsWith(keyPrefix)) keys.push(key);
+  }
+  return keys;
+}
+
+export function listReadings(storage) {
+  const readings = [];
+  for (const key of readingKeys(storage)) {
     const raw = storage.getItem(key);
     let reading;
     try {
@@ -261,6 +296,10 @@ export function importHistoryBackup(storage, contents) {
 
 export function deleteReading(storage, key) {
   if (key.startsWith(keyPrefix)) storage.removeItem(key);
+}
+
+export function clearSavedReadings(storage) {
+  for (const key of readingKeys(storage)) storage.removeItem(key);
 }
 
 function liveSample({ modeId, batch, rows }) {

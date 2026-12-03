@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
-  clearPsaDtcs, decodePsaDtcs, decodePsaParameter, ecuIdentificationIds, parsePsaResponse,
-  readPsaDtcs, readPsaParameters, runCanCommandBatch, scanPsaEcus,
+  additionalPsaRoutes, clearPsaDtcs, decodePsaDtcs, decodePsaParameter, ecuIdentificationIds, parsePsaResponse,
+  readPsaDtcs, readPsaParameters, runCanCommandBatch, scanAdditionalPsaRoutes, scanPsaEcus,
 } from '../dist/psa.mjs';
+import { additionalRouteRows, makePsaScan } from '../dist/history.mjs';
 import { diagnosticPinout } from '../dist/psa-view.mjs';
 
 const catalog = JSON.parse(readFileSync(new URL('../dist/psa/catalog.json', import.meta.url)));
@@ -16,7 +17,7 @@ const legacyBsi = catalog.models['diag/AEE2004.full/BSI/BSI'];
 
 // Keep legacy scan assertions for compatibility with existing captures.
 function scanOnce(session, variant, models, onResult, options = {}) {
-  return scanPsaEcus(session, variant, models, onResult, { ...options, compareScenarios: false });
+  return scanPsaEcus(session, variant, models, onResult, { ...options, scanMode: 'legacy' });
 }
 
 test('connector guidance follows the selected vehicle variant and architecture', () => {
@@ -426,9 +427,123 @@ const oneEcu = { ecus: [{ id: 'TEST', models: [{ key: 'test' }] }] };
 const extendedModel = { ...esp, services: ['10', '19', '22', '3E'],
   sessions: { '01': 'Default', '03': 'Extended' } };
 
+function additionalIdentityReply(responseId, reference, selector) {
+  const data = ['62', 'F0', '80', ...Array(7).fill('00'), ...reference.match(/../g), ...Array(10).fill('00')];
+  const header = selector ? responseId + ' ' + selector : responseId;
+  const firstFrameSize = selector ? 5 : 6;
+  const nextFrameSize = firstFrameSize + 1;
+  const frames = [header + ' 10 19 ' + data.slice(0, firstFrameSize).join(' ')];
+  for (let offset = firstFrameSize, sequence = 1; offset < data.length; offset += nextFrameSize, sequence++) {
+    frames.push(header + ' 2' + sequence + ' ' + data.slice(offset, offset + nextFrameSize).join(' '));
+  }
+  return frames.join('\r');
+}
+
+test('extra B78 probes check each route once and require a matching part reference for each ECU', async () => {
+  const routes = additionalPsaRoutes(phase2, catalog.models, 'B78');
+  assert.deepEqual(routes.map(({ requestId }) => requestId), ['743', '730', '731', '6C1', '6C8']);
+  assert.deepEqual(additionalPsaRoutes({ ...phase2, id: 'phase1' }, catalog.models, 'B78'), []);
+  const session = comparisonAdapter(({ command, header, framing }) => {
+    if (command !== '22F080') return;
+    assert.equal(framing, 'variable');
+    return {
+      '743': additionalIdentityReply('643', '9813040980'),
+      '730': ['9816172880', '9816172980'].map((reference) => additionalIdentityReply('710', reference)).join('\r'),
+      '731': additionalIdentityReply('711', '1234567890'),
+      '6C8': additionalIdentityReply('628', '9816746477', '48'),
+    }[header];
+  });
+  const results = [];
+  await scanAdditionalPsaRoutes(session, routes, catalog.models, 'B78', (result) => results.push(result));
+  assert.deepEqual(results.map(({ state }) => state), ['detected', 'detected', 'unmatched', 'no-reply', 'detected']);
+  assert.equal(results[0].matches[0].variant, 'B78_V1');
+  assert.deepEqual(results[1].matches, [
+    { name: 'MOTED_UDS', reference: '9816172880' },
+    { name: 'MOTEV_UDS', reference: '9816172980' },
+  ]);
+  assert.match(additionalRouteRows(results)[2].value, /unconfirmed/);
+  assert.match(additionalRouteRows(results)[4].label, /VCI · \$6C8 → \$628 · L48/);
+  assert.deepEqual(results[4].matches, [{ name: 'VCI', reference: '9816746477', variant: 'Q_B78_9' }]);
+  assert.deepEqual(session.commands.filter((command) => !command.startsWith('AT')), Array(5).fill('22F080'));
+  const settingsStart = session.commands.indexOf('ATSH6C8');
+  assert.deepEqual(session.commands.slice(settingsStart, settingsStart + 13), [
+    'ATSH6C8', 'ATCRA628', 'ATFCSH6C8', 'ATFCSM1', 'ATV1',
+    'ATTA48', 'ATCEA48', 'ATFCSD48300000', '22F080', 'ATFCSD300000', 'ATCEA', 'ATTAF1', 'ATV0',
+  ]);
+  assert.equal(session.commands.at(-1), 'ATTP0');
+  assert.ok(makePsaScan({ vehicle: 'B78', variant: phase2.label, variantId: phase2.id, adapter: 'Test',
+    firmware: '—', total: 1, ecus: [], outcome: 'stopped', time: 0, additionalRoutes: results }));
+});
+
+test('VCI ignores other selectors and skips the read when the adapter rejects extended addressing', async () => {
+  const routes = additionalPsaRoutes(phase2, catalog.models, 'B78').filter(({ extendedAddress }) => extendedAddress);
+  for (const unsupported of [false, true]) {
+    const session = comparisonAdapter(({ command }) => {
+      if (unsupported && command === 'ATCEA48') return '?';
+      if (command === '22F080') return additionalIdentityReply('628', '9816746477', '68');
+    });
+    const results = [];
+    await scanAdditionalPsaRoutes(session, routes, catalog.models, 'B78', (result) => results.push(result));
+    assert.equal(results[0].state, unsupported ? 'unsupported' : 'no-reply');
+    assert.deepEqual(results[0].matches, []);
+    assert.equal(session.commands.includes('22F080'), !unsupported);
+    assert.ok(session.commands.includes('ATTAF1'));
+    assert.equal(session.commands.at(-1), 'ATTP0');
+  }
+});
+
+test('default scans stop after identification and use only variable framing for extended fallback', async () => {
+  const scenarios = ['variable-default', 'variable-extended'];
+  for (const [index, responder] of scenarios.entries()) {
+    const session = comparisonAdapter(({ command, framing, diagnosticSession }) => {
+      if (command === '1003') return '68D 02 50 03';
+      if (command === '1001') return '68D 02 50 01';
+      const current = framing + '-' + (diagnosticSession === '1003' ? 'extended' : 'default');
+      if (command === '22F0FE' && current === responder) return '68D 04 62 F0 FE 01';
+    });
+    let result;
+    await scanPsaEcus(session, oneEcu, { test: extendedModel }, (_, value) => { result = value; });
+    assert.deepEqual(result.scenarios.map(({ id }) => id), scenarios.slice(0, index + 1));
+    assert.equal(result.state, 'detected');
+    assert.equal(result.scenarios.at(-1).state, 'detected');
+    assert.equal(session.commands.at(-1), 'ATTP0');
+  }
+});
+
+test('default scans probe each KWP candidate once and preserve handshake-only responses', async () => {
+  const session = comparisonAdapter(({ command }) => ({
+    '10C0': '652 02 50 C0', '1081': '652 02 50 81',
+    '2181': '652 03 61 81 02',
+  })[command]);
+  const variant = { ecus: [{ id: 'TEST', models: [{ key: 'first' }, { key: 'second' }] }] };
+  let result;
+  await scanPsaEcus(session, variant, {
+    first: { ...legacyBsi, probe: '2180' }, second: { ...legacyBsi, probe: '2181' },
+  }, (_, value) => { result = value; });
+  assert.deepEqual(result.scenarios.map(({ id, request }) => [id, request]), [
+    ['variable-kwp', '2180'], ['variable-kwp', '2181'],
+  ]);
+  assert.deepEqual(result.modelKeys, ['first', 'second']);
+  assert.deepEqual(result.connectionProfiles.first, { framing: 'variable', session: '10C0' });
+  assert.deepEqual(result.connectionProfiles.second, { framing: 'variable', session: '10C0' });
+});
+
+test('session comparison uses variable framing, including for unanswered ECUs', async () => {
+  for (const responds of [true, false]) {
+    const session = comparisonAdapter(({ command }) => responds ? ({
+      '22F0FE': '68D 04 62 F0 FE 01', '1003': '68D 02 50 03', '1001': '68D 02 50 01',
+    })[command] : undefined);
+    const result = await compareOne(session, extendedModel, { scanMode: 'compare-sessions' });
+    assert.deepEqual(result.scenarios.map(({ id }) => id), ['variable-default', 'variable-extended']);
+    assert.equal(result.state, responds ? 'detected' : 'no-reply');
+    assert.equal(session.commands.filter((command) => command === '22F0FE').length, responds ? 2 : 1);
+    assert.equal(session.commands.at(-1), 'ATTP0');
+  }
+});
+
 async function compareOne(session, model = extendedModel, options = {}) {
   let result;
-  await scanPsaEcus(session, oneEcu, { test: model }, (_, value) => { result = value; }, options);
+  await scanPsaEcus(session, oneEcu, { test: model }, (_, value) => { result = value; }, { scanMode: 'compare', ...options });
   return result;
 }
 
@@ -539,14 +654,14 @@ test('stop waits for every scenario of the current ECU; cleanup failure interrup
   const variant = { ecus: [...oneEcu.ecus, { id: 'NEXT', models: [{ key: 'test' }] }] };
   const outcomes = [];
   await scanPsaEcus(session, variant, { test: extendedModel }, (id, r) => outcomes.push([id, r]),
-    { shouldStop: () => stopped });
+    { shouldStop: () => stopped, scanMode: 'compare' });
   assert.equal(outcomes.length, 1);
   assert.equal(outcomes[0][1].scenarios.length, 3);
   const bad = comparisonAdapter(({ command }) => ({
     '1003': '68D 02 50 03', '1001': 'NO DATA',
   })[command]);
   const partial = [];
-  await assert.rejects(scanPsaEcus(bad, variant, { test: extendedModel }, (id, r) => partial.push([id, r])),
+  await assert.rejects(scanPsaEcus(bad, variant, { test: extendedModel }, (id, r) => partial.push([id, r]), { scanMode: 'compare' }),
     /default diagnostic session/);
   assert.equal(partial.length, 1);
   assert.match(partial[0][1].scenarios[2].error, /default diagnostic session/);

@@ -10,7 +10,10 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand"><span class="brand-mark" aria-hidden="true">AD</span> AutoDiagHub</div>
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">AD</span> AutoDiagHub
+      <small id="app-version" class="app-version">v38</small>
+    </div>
     <div class="cache-controls">
       <span id="offline" class="offline" role="status">Checking offline availability…</span>
       <button id="refresh-app" type="button" disabled>Refresh app</button>
@@ -152,8 +155,12 @@
             <a id="psa-pinout-source" class="source-links" hidden>Pinout reference</a>
           </div>
           <div id="psa-scan-options" class="psa-controls">
-            <p>Each scan compares fixed and variable CAN frame lengths, plus a documented extended session for UDS ECUs. All scenarios run even after a reply, so scans take longer.</p>
+            <label class="checkbox-row"><input id="psa-compare-scenarios" type="checkbox"> Compare UDS sessions</label>
+            <p>Scans use variable framing. Enable comparison to check the documented extended UDS session even after a default-session reply.</p>
             <label class="checkbox-row"><input id="psa-include-faults" type="checkbox"> Include fault codes where the ECU model is unambiguous</label>
+            <label id="psa-additional-choice" class="checkbox-row" hidden>
+              <input id="psa-additional-routes" type="checkbox"> Check additional ECU routes
+            </label>
             <div class="actions">
               <button id="psa-scan" class="primary" type="button" disabled>Scan ECUs</button>
               <button id="psa-stop-scan" type="button" hidden>Stop after current ECU</button>
@@ -171,6 +178,10 @@
             </div>
             <p id="psa-filter-status" class="read-status" role="status"></p>
             <ul id="psa-responders"></ul>
+          </div>
+          <div id="psa-additional-results" class="psa-controls" hidden>
+            <h2>Additional ECU routes</h2>
+            <dl id="psa-additional-values" hidden></dl>
           </div>
           <div id="psa-scan-save-actions" class="actions" hidden>
             <button id="psa-save-scan" type="button">Save scan</button>
@@ -297,6 +308,7 @@
       <div class="actions">
         <button id="history-import" type="button">Import history</button>
         <button id="history-export" type="button" disabled>Export history</button>
+        <button id="history-clear" type="button" disabled>Clear saved history</button>
         <input id="history-file" type="file" accept=".json,application/json" hidden>
       </div>
       <p id="history-transfer-status" class="read-status" role="status"></p>

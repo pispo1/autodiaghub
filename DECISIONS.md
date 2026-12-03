@@ -34,6 +34,8 @@ Use pinned PSA-RE data for vehicle and ECU browsing offline. Enable live scans f
 
 Bundle offline definitions for the six B78 Phase 2 responders with conflicting CAN IDs. The DiagBox report identifies the modules but omits their CAN headers. Keep both documented pairs visible and use a raw trace or a verified vehicle read to resolve the live routes.
 
+Offer a separate B78 Phase 2 route check for the touchscreen `743 → 643`, the shared wiper and rain sensor pair `730 → 710`, the additive pump pairs `731 → 711` and `6C1 → 601`, and VCI `6C8 → 628` with selector `L48`. PSA-RE supplies the model definitions and their primary CAN pairs. The arduino-psa-diag list supplies the alternate pump pair and the VCI transmit selector. Mark a candidate as matched only when its identification reply contains a documented B78 part reference. The VCI check assumes the reply also uses `48` until a vehicle capture confirms the receive selector. [Pinned PSA-RE](https://github.com/prototux/PSA-RE/tree/67f7581e7622410efdbb29c7eda3b86982b9b450) · [Pinned external ECU list](https://github.com/ludwig-v/arduino-psa-diag/blob/c1409e60798f66bb63149505826170b5eb3c163f/ECU_LIST.md)
+
 Allow explicit read-only command batches in the Adapter tab to test CAN routes, session setup, and framing independently of the PSA catalog. Validate the entire batch before transmission and restore diagnostic settings afterward. This lets users gather evidence for new routes while keeping write and clear operations in their existing workflows.
 
 Correlate the documented identification field with the software variant references for the selected vehicle project. An ambiguous or missing match leaves identification unconfirmed. Preserve raw payloads and cite the individual parameter source in live and saved results. For captures with trailing bytes, mark the result partial and decode only fields within the published payload length. [PSA-RE diagnostic format](https://github.com/prototux/PSA-RE/blob/67f7581e7622410efdbb29c7eda3b86982b9b450/README.md#reading-the-diagnostics)
@@ -66,17 +68,17 @@ The catalog remains pinned to `67f7581e7622410efdbb29c7eda3b86982b9b450`. This r
 
 B78 connector guidance describes separate IS (6/14) and diagnostic HAB (3/8) passes with a single-channel adapter and notes variable gateway reachability. This is guidance, not a software pin switch or verified reachability map. Saved scan format and comparisons remain unchanged; automatic merging of passes is not implemented.
 
-## D-010. Compare framing and diagnostic sessions during every live scan
+## D-010. Use variable framing for live scans
 
-**Status** · Implemented with synthetic coverage. Complete vehicle comparison is pending.
+**Status** · Implemented with synthetic coverage. The standard scan still needs a vehicle run.
 
 The supplied December 3 B78 Phase 2 / iCar Pro 2S trace adds a confirmed parking-assistance responder at `75D → 65D`: fixed-DLC identification and extended-session opening receive `NO DATA`, while `ATV1`, `1003`, and `22F080` receive positive replies and `1001` closes the session. The automatic scan still detects 10 of 32 entries; this manual AAS read establishes an eleventh responder. The trace supports a framing difference but does not isolate whether extended session is needed under variable DLC. Do not copy the private trace or vehicle identifiers into the repository.
 
-Run fixed/default, variable/default, and variable/extended UDS scenarios for every target, including after an earlier success. Gate `1003` on the model's pinned service `$10` and sessions `$03` and `$01`; label undocumented scenarios skipped. Compare fixed and variable framing for KWP with its existing HAB/IS dialogue. These operations change diagnostic session state only; no scan sends clear, configuration write, security access, or programming commands.
+A subsequent complete B78 Phase 2 comparison found 19 responders. Variable framing reached all 19, nine of which required it in that run. Each responding UDS ECU could be reached with variable framing in the default session. Use variable framing for live scan probes to avoid repeating unanswered requests with fixed framing. Try an extended UDS session when default-session identification fails and the pinned model documents service `$10` and sessions `$03` and `$01`. Stop testing sessions after identification and continue checking other ECU candidates. A KWP session reply still counts as a response when identification fails. The optional session comparison checks both documented UDS sessions using variable framing.
 
 Report per-scenario outcomes in the ECU overview, saved report, History, and trace-linked exchange ranges. Retain the first identification-capable profile for later reads on that live connection, preferring it over any session-only KWP profile. Close sessions and restore `ATV0` between scenarios and after reads. Stop if an acknowledged session cannot be restored, and preserve partial scan results. Duplicate captures of the same identity across scenarios must not make identification ambiguous.
 
-This comparison intentionally takes longer than the previous scan. Stop remains effective at an ECU boundary. Evaluate fixed versus variable coverage from the resulting vehicle traces before choosing a universal default; one successful AAS test does not establish compatibility for all models or adapters. The PSA-RE revision and catalog definitions remain unchanged.
+Stop remains effective at an ECU boundary. Trace metadata preserves the selected mode. Replay still supports earlier traces that include fixed framing, and the Adapter tab retains manual framing checks.
 
 ## Open decisions
 

@@ -2,7 +2,7 @@ import { chooseAdapter, openAdapter } from './ble.mjs';
 import { openSerialAdapter } from './serial.mjs';
 import { readAdapterHealth, readVehicleHealth } from './obd.mjs';
 import { identifierName, modes, readGeneralOBD } from './modes.mjs';
-import { compareScans, deleteReading, historyBackupFile, importHistoryBackup, listReadings, makeReading, rawExchangeFile, saveReading,
+import { clearSavedReadings, compareScans, deleteReading, historyBackupFile, importHistoryBackup, listReadings, makeReading, rawExchangeFile, saveReading,
   scanBaselines, scanRows, scanSummary, traceSession, trendFor } from './history.mjs';
 import { runCanCommandBatch } from './psa.mjs';
 import { mountPsaView, renderPsaExplanations } from './psa-view.mjs';
@@ -660,7 +660,7 @@ function renderHistory(preferred = selectedHistoryKey) {
   }
   historyList.hidden = !filtered.length;
   element('history-controls').hidden = savedReadings.length === 0;
-  element('history-export').disabled = savedReadings.length === 0;
+  element('history-clear').disabled = element('history-export').disabled = savedReadings.length === 0;
   status('history-status', filtered.length ? '' :
     savedReadings.length ? 'No saved readings match these filters.' : 'No saved readings yet.');
   showSavedReading();
@@ -675,6 +675,7 @@ function loadHistory(preferred) {
     renderHistory();
     status('history-status', 'Browser storage is unavailable.', 'error');
   }
+  psaView?.showEcuHistory();
 }
 
 function persistReading(reading, statusId) {
@@ -993,6 +994,20 @@ element('history-export').addEventListener('click', () => {
 });
 const historyFile = element('history-file');
 const historyImport = element('history-import');
+element('history-clear').addEventListener('click', () => {
+  if (!window.confirm('Delete all saved OBD-II readings, PSA ECU snapshots, and ECU scans from this browser? This cannot be undone.')) return;
+  try {
+    clearSavedReadings(localStorage);
+    historyMode.value = '';
+    historyEcu.value = '';
+    status('history-transfer-status', 'Saved history cleared.', 'ready');
+    historyImport.focus();
+  } catch {
+    status('history-transfer-status', 'Could not clear all saved history from browser storage.', 'error');
+  } finally {
+    loadHistory();
+  }
+});
 historyImport.addEventListener('click', () => historyFile.click());
 historyFile.addEventListener('change', async () => {
   const [file] = historyFile.files;

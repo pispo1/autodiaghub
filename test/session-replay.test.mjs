@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { traceSession } from '../dist/history.mjs';
 import { readGeneralOBD } from '../dist/modes.mjs';
-import { readPsaParameters, scanPsaEcus } from '../dist/psa.mjs';
+import { additionalPsaRoutes, readPsaParameters, scanAdditionalPsaRoutes, scanPsaEcus } from '../dist/psa.mjs';
 import { recoverReplayReading, replayEntries, replayOperationName, replayPreview } from '../dist/session-replay.mjs';
 
 const startedAt = '2026-01-01T10:00:00.000Z';
@@ -53,11 +53,11 @@ test('recovers documented PSA parameters and completed scan probes from legacy t
   assert.equal(reading.rows[0].value, '15 °C');
   assert.equal(reading.explanations[0].revision, catalog.revision);
   const scan = fixture('Scanning ECUs', replies, context);
-  await scanPsaEcus(scan.session, { ecus: [becb] }, catalog.models, () => {}, { project: 'B78', compareScenarios: false });
+  await scanPsaEcus(scan.session, { ecus: [becb] }, catalog.models, () => {}, { project: 'B78', scanMode: 'legacy' });
   // The legacy scan parser requires the recorded probes to match the selected profile in order.
   assert.equal(await recoverReplayReading(scan.entry, catalog, 'Test adapter'), null);
   const fullScan = fixture('Scanning ECUs', replies, context);
-  await scanPsaEcus(fullScan.session, b78, catalog.models, () => {}, { project: 'B78', compareScenarios: false });
+  await scanPsaEcus(fullScan.session, b78, catalog.models, () => {}, { project: 'B78', scanMode: 'legacy' });
   const recoveredScan = await recoverReplayReading(fullScan.entry, catalog, 'Test adapter');
   assert.equal(recoveredScan.outcome, 'complete');
   assert.equal(recoveredScan.ecus.find(({ id }) => id === 'BECB').identity.variant, 'B78_V4');
@@ -94,6 +94,22 @@ test('preserves operation boundaries, raw errors, and snapshots stored by newer 
     /invalid operation boundaries/);
 });
 
+test('recovers the opt-in route checks from raw trace exchanges', async () => {
+  for (const additionalRouteVersion of [undefined, 2]) {
+    const options = { vehicle: 'B78', variant: 'phase2', scanMode: 'variable', checkAdditionalRoutes: true,
+      additionalRouteVersion };
+    const { session, entry } = fixture('Scanning ECUs', {}, options);
+    await scanPsaEcus(session, b78, catalog.models, () => {}, { project: 'B78' });
+    const routes = additionalPsaRoutes(b78, catalog.models, 'B78')
+      .filter(({ extendedAddress }) => !extendedAddress || additionalRouteVersion === 2);
+    await scanAdditionalPsaRoutes(session, routes, catalog.models, 'B78', () => {});
+    const reading = await recoverReplayReading(entry, catalog, 'Test adapter');
+    assert.equal(reading.outcome, 'complete');
+    assert.deepEqual(reading.additionalRoutes.map(({ requestId, extendedAddress, state }) => [requestId, extendedAddress, state]),
+      routes.map(({ requestId, extendedAddress }) => [requestId, extendedAddress, 'no-reply']));
+  }
+});
+
 test('replays comparison outcomes and parameter reads with a recovered variable extended profile', async () => {
   const model = { protocol: 'UDS', requestId: '75D', responseId: '65D', probe: '22F080',
     services: ['10', '22'], sessions: { '01': 'Default', '03': 'Extended' },
@@ -104,10 +120,25 @@ test('replays comparison outcomes and parameter reads with a recovered variable 
   const context = { vehicle: 'TEST', variant: 'test', ecu: 'TEST', model: 'test' };
   const replies = { '22F080': '65D 04 62 F0 80 01', '1003': '65D 02 50 03', '1001': '65D 02 50 01' };
   const scan = fixture('Scanning ECUs', replies, context);
-  await scanPsaEcus(scan.session, variant, synthetic.models, () => {});
+  await scanPsaEcus(scan.session, variant, synthetic.models, () => {}, { scanMode: 'compare' });
   const recovered = await recoverReplayReading(scan.entry, synthetic, 'Synthetic adapter');
   assert.equal(recovered.outcome, 'complete');
   assert.deepEqual(recovered.ecus[0].scenarios.map(s => s.state), ['detected', 'detected', 'detected']);
+  const quick = fixture('Scanning ECUs', replies, { ...context, scanMode: 'quick' });
+  await scanPsaEcus(quick.session, variant, synthetic.models, () => {}, { scanMode: 'quick' });
+  const quickScan = await recoverReplayReading(quick.entry, synthetic, 'Synthetic adapter');
+  assert.equal(quickScan.outcome, 'complete');
+  assert.equal(quickScan.scanMode, 'quick');
+  assert.deepEqual(quickScan.ecus[0].scenarios.map(s => s.id), ['variable-default']);
+  for (const scanMode of ['variable', 'compare-sessions']) {
+    const variable = fixture('Scanning ECUs', replies, { ...context, scanMode });
+    await scanPsaEcus(variable.session, variant, synthetic.models, () => {}, { scanMode });
+    const replay = await recoverReplayReading(variable.entry, synthetic, 'Synthetic adapter');
+    assert.equal(replay.outcome, 'complete');
+    assert.equal(replay.scanMode, scanMode);
+    assert.deepEqual(replay.ecus[0].scenarios.map(s => s.id), scanMode === 'variable'
+      ? ['variable-default'] : ['variable-default', 'variable-extended']);
+  }
   const parameters = fixture('Reading 1 selected parameters', replies, context);
   await readPsaParameters(parameters.session, { ...model, connectionProfile: { framing: 'variable', session: '1003' } }, ['F080']);
   const reading = await recoverReplayReading(parameters.entry, synthetic, 'Synthetic adapter');

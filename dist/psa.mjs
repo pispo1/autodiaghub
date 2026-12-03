@@ -14,9 +14,10 @@ const dtcServices = {
 };
 const hex = (value) => value.toString(16).toUpperCase().padStart(2, '0');
 
-export function parsePsaResponse(raw, request, responseId) {
+export function parsePsaResponse(raw, request, responseId, { allowMultiple = false, extendedAddress } = {}) {
   const lines = vehicleReplyLines(raw, request);
   const payloads = [];
+  const capacity = extendedAddress ? 6 : 7;
   let multi;
   for (const line of lines) {
     const compact = line.replace(/\s/g, '');
@@ -24,17 +25,19 @@ export function parsePsaResponse(raw, request, responseId) {
     if (!match) throw new OBDReplyError('invalid', 'The adapter returned a malformed CAN frame.');
     if (match[1] !== responseId) continue;
 
-    const [pci, ...data] = match[2].match(/../g).map((byte) => Number.parseInt(byte, 16));
+    const bytes = match[2].match(/../g);
+    if (extendedAddress && bytes.shift() !== extendedAddress) continue;
+    const [pci, ...data] = bytes.map((byte) => Number.parseInt(byte, 16));
     const kind = pci >> 4;
     const nibble = pci & 0x0f;
     if (kind === 0 && !multi && nibble > 0 && nibble <= data.length) {
       payloads.push(data.slice(0, nibble));
-    } else if (kind === 1 && !multi && data.length === 7) {
+    } else if (kind === 1 && !multi && data.length === capacity) {
       const length = (nibble << 8) | data[0];
-      if (length <= 7) throw new OBDReplyError('invalid', 'The ECU returned an invalid ISO-TP length.');
+      if (length <= capacity) throw new OBDReplyError('invalid', 'The ECU returned an invalid ISO-TP length.');
       multi = { length, next: 1, bytes: data.slice(1) };
     } else if (kind === 2 && multi && nibble === multi.next % 16 &&
-        (data.length === 7 || multi.bytes.length + data.length >= multi.length)) {
+        (data.length === capacity || multi.bytes.length + data.length >= multi.length)) {
       multi.bytes.push(...data);
       multi.next++;
       if (multi.bytes.length >= multi.length) {
@@ -53,6 +56,7 @@ export function parsePsaResponse(raw, request, responseId) {
     [0x10, 0x21, 0x22].includes(service) || request === '14FF00' ? identifier : [];
   const prefix = [service + 0x40, ...echoed];
   const positives = payloads.filter((bytes) => prefix.every((byte, index) => bytes[index] === byte));
+  if (allowMultiple && positives.length) return { payloads: positives.map((bytes) => bytes.slice(prefix.length)) };
   if (positives.length === 1) return { data: positives[0].slice(prefix.length) };
   if (positives.length > 1) throw new OBDReplyError('invalid', 'The ECU returned multiple matching responses.');
   const negative = payloads.find((bytes) => bytes[0] === 0x7f && bytes[1] === service && bytes.length === 3);
@@ -342,11 +346,12 @@ async function scanPsaOnce(session, variant, models, onResult, {
   });
 }
 
-// Compare every eligible scenario, including after an earlier successful response.
 export async function scanPsaEcus(session, variant, models, onResult, {
-  shouldStop = () => false, includeFaults = false, project, compareScenarios = true,
+  shouldStop = () => false, includeFaults = false, project, scanMode = 'variable',
 } = {}) {
-  if (!compareScenarios) return scanPsaOnce(session, variant, models, onResult, { shouldStop, includeFaults, project });
+  if (scanMode === 'legacy') return scanPsaOnce(session, variant, models, onResult, { shouldStop, includeFaults, project });
+  const variableOnly = scanMode === 'variable' || scanMode === 'compare-sessions';
+  const stopAfterIdentification = scanMode === 'variable' || scanMode === 'quick';
   let exchangeCount = 0;
   const counted = {
     async command(...args) { exchangeCount++; return session.command(...args); },
@@ -374,7 +379,11 @@ export async function scanPsaEcus(session, variant, models, onResult, {
       let rejected;
       let invalid = false;
       for (const { model, keys } of probes.values()) {
-        const plans = psaScanScenarios(model);
+        const plans = psaScanScenarios(model).filter(({ framing }) => !variableOnly || framing === 'variable');
+        if (scanMode === 'quick') {
+          // Preserve the attempt order for older traces that included a fixed fallback.
+          [plans[0], plans[1]] = [plans[1], plans[0]];
+        }
         if (model.protocol === 'UDS' && !supportsExtendedSession(model)) plans.push({
           id: 'variable-extended', framing: 'variable', session: '1003',
           skipReason: 'Extended and default session services are not documented for this model.',
@@ -436,6 +445,7 @@ export async function scanPsaEcus(session, variant, models, onResult, {
           if (attempt.rejected !== undefined) rejected = attempt.rejected;
           invalid ||= attempt.state === 'invalid';
           scenarios.push(attempt);
+          if (stopAfterIdentification && identified.has(keys[0])) break;
         }
       }
       function buildResult() {
@@ -460,6 +470,111 @@ export async function scanPsaEcus(session, variant, models, onResult, {
         }
       }
       onResult(ecu.id, result);
+    }
+  });
+}
+
+// Exact B78 Phase 2 models from the DiagBox comparison. Each route is a read-only candidate.
+const additionalB78Routes = [
+  { names: ['EMF_DGT_LVDS_BD'], requestId: '743', responseId: '643' },
+  { names: ['MOTED_UDS', 'MOTEV_UDS', 'CDPL_UDS_HELLA'], requestId: '730', responseId: '710' },
+  { names: ['PADDGO_INERGY'], requestId: '731', responseId: '711' },
+  // Alternate CAN route published for PADDGO_INERGY in arduino-psa-diag/ECU_LIST.md.
+  { names: ['PADDGO_INERGY'], requestId: '6C1', responseId: '601', catalogRequestId: '731', catalogResponseId: '711' },
+  { names: ['VCI'], requestId: '6C8', responseId: '628', extendedAddress: '48' },
+];
+
+export function additionalPsaRoutes(variant, models, project) {
+  if (project !== 'B78' || variant?.id !== 'phase2' || variant.architecture !== 'AEE2010.ev') return [];
+  const links = variant.ecus.flatMap(({ referenceModels = [] }) => referenceModels);
+  return additionalB78Routes.flatMap(({ names, requestId, responseId, extendedAddress,
+    catalogRequestId = requestId, catalogResponseId = responseId }) => {
+    const candidates = links.filter(({ name, key }) => {
+      const model = models[key];
+      return names.includes(name) && model?.protocol === 'UDS' && model.probe === '22F080' &&
+        model.requestId === catalogRequestId && model.responseId === catalogResponseId;
+    });
+    return candidates.length === names.length ? [{ candidates, requestId, responseId, extendedAddress }] : [];
+  });
+}
+
+function extendedAddressSettings(address) {
+  // The VCI probe tests the same selector for the adapter's receive address.
+  return [['ATTA' + address, 'ATTAF1'], ['ATCEA' + address, 'ATCEA'], ['ATFCSD' + address + '300000', 'ATFCSD300000']];
+}
+
+async function readAdditionalIdentification(session, request, responseId, extendedAddress) {
+  const restore = [];
+  try {
+    if (extendedAddress) {
+      for (const [command, reset] of extendedAddressSettings(extendedAddress)) {
+        await adapterSetting(session, command);
+        restore.unshift(reset);
+      }
+    }
+    const raw = await session.command(request, 4500);
+    return parsePsaResponse(raw, request, responseId, { allowMultiple: true, extendedAddress });
+  } finally {
+    if (!session.closed) {
+      for (const command of restore) await adapterSetting(session, command);
+    }
+  }
+}
+
+export async function scanAdditionalPsaRoutes(session, routes, models, project, onResult, shouldStop = () => false) {
+  if (!routes.length || shouldStop()) return;
+  const request = '22F080';
+  return withPsaAdapter(session, async () => {
+    for (const { candidates, requestId, responseId, extendedAddress } of routes) {
+      if (shouldStop()) break;
+      const model = { ...models[candidates[0].key], requestId, responseId };
+      const result = { requestId, responseId, request, names: candidates.map(({ name }) => name), state: 'no-reply', matches: [] };
+      if (extendedAddress) result.extendedAddress = extendedAddress;
+      try {
+        await withTarget(session, model, async (active) => {
+          const response = await readAdditionalIdentification(active, request, responseId, extendedAddress);
+          if (response.rejected !== undefined) {
+            result.state = 'rejected';
+            result.note = 'NRC $' + hex(response.rejected);
+            return;
+          }
+          result.state = 'unmatched';
+          for (const data of response.payloads) {
+            const identity = correlatePsaIdentity(candidates, models, [{ request, data }], project);
+            const matches = identity.confidence === 'high' ? [identity] : identity.matches;
+            const references = identity.references || [];
+            const keys = new Set(matches.map(({ key }) => key));
+            if (keys.size > 1) {
+              result.note = 'The identification reply matches more than one candidate.';
+              continue;
+            }
+            if (!keys.size) {
+              result.note = references.length ? 'Reference ' + [...new Set(references.map(({ reference }) => reference))].join(', ') +
+                ' did not match a B78 candidate.' : 'The reply did not contain a complete part reference.';
+              continue;
+            }
+            const [{ key, reference, variant }] = matches;
+            const name = candidates.find((candidate) => candidate.key === key).name;
+            if (!result.matches.some((match) => match.name === name && match.reference === reference)) {
+              const match = { name, reference };
+              if (matches.length === 1) match.variant = variant;
+              result.matches.push(match);
+            }
+          }
+          if (result.matches.length) result.state = 'detected';
+        }, { framing: 'variable', session: 'default' });
+      } catch (error) {
+        result.note = error.message;
+        if (error.command === 'ATV1' || (extendedAddress &&
+            extendedAddressSettings(extendedAddress).some(([command]) => command === error.command))) result.state = 'unsupported';
+        else if (error instanceof OBDReplyError) result.state = error.kind === 'invalid' ? 'invalid' : 'no-reply';
+        else {
+          result.state = 'error';
+          onResult(result);
+          throw error;
+        }
+      }
+      onResult(result);
     }
   });
 }
