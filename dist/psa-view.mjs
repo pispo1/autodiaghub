@@ -1,6 +1,6 @@
 import { listReadings, makePsaReading, makePsaScan, rawExchangeFile, scanStateLabels, scanSummary, traceSession } from './history.mjs';
 import { availablePsaParameters, clearPsaDtcs, ecuIdentificationIds, formatHex,
-  readPsaDtcs, readPsaParameters, scanPsaEcus } from './psa.mjs';
+  readPsaDtcs, readPsaParameters, scanPsaEcus, psaConnectionLabel } from './psa.mjs';
 import { correlatePsaIdentity, decodePsaReply, definitionPath } from './psa-decode.mjs';
 
 const selectionKey = 'autodiaghub:psa-selection:v1';
@@ -152,7 +152,10 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   }
 
   function currentModel() {
-    return catalog?.models[modelPicker.value];
+    const model = catalog?.models[modelPicker.value];
+    const connectionProfile = verifiedEcus.has(ecuPicker.value)
+      ? results.get(ecuPicker.value)?.connectionProfiles?.[modelPicker.value] : undefined;
+    return model && connectionProfile ? { ...model, connectionProfile } : model;
   }
 
   function currentModelLink() {
@@ -440,6 +443,16 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
         value: '$' + model.requestId + ' → $' + model.responseId },
     );
     if (model?.kwpSession) rows.push({ label: 'KWP session', value: model.kwpSession });
+    const profile = result?.connectionProfiles?.[modelPicker.value];
+    if (profile) rows.push({ label: 'Successful connection', value: psaConnectionLabel(profile) });
+    for (const attempt of result?.scenarios || []) {
+      rows.push({
+        label: psaConnectionLabel(attempt) + ' · $' + attempt.request,
+        value: [scanStateLabels[attempt.state] || attempt.state,
+          attempt.rejected === undefined ? '' : 'NRC $' + attempt.rejected.toString(16).toUpperCase().padStart(2, '0'),
+          attempt.error].filter(Boolean).join(' · '),
+      });
+    }
     if (matchesSelection) rows.push(
       { label: 'Identification confidence', value: 'High · reference matched the selected vehicle profile' },
       { label: 'Software variant', value: identity.variant },
@@ -456,7 +469,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
       }
     }
     for (const { request, data } of result?.replies || []) {
-      const sessionPrefix = request === '10C0' ? '50 C0' : request === '81' ? 'C1' : '';
+      const sessionPrefix = request === '10C0' ? '50 C0' : request === '81' ? 'C1' : request === '1003' ? '50 03' : '';
       rows.push({ label: (sessionPrefix ? 'Session reply $' : 'Identification $') + request,
         value: [sessionPrefix, formatHex(data)].filter(Boolean).join(' ') });
     }
@@ -763,7 +776,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     progress.value = 0;
     progress.hidden = false;
     runOperation('psa-status', 'Scanning ECUs…', async (session) => {
-      status('psa-status', 'Scanning ECUs · ' + scanSummary(report));
+      status('psa-status', 'Comparing framing and sessions · ' + scanSummary(report));
       const traced = traceSession(session, { timestamped: true });
       let nextExchange = 0;
       let outcome = 'interrupted';

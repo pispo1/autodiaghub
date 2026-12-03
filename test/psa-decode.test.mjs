@@ -75,7 +75,7 @@ test('correlates an actual reference with the selected project instead of inferr
 test('uses the captured session workflow to scan BECB and read its selected LIDs', async () => {
   const session = simulatedAdapter(capture);
   let scanned;
-  await scanPsaEcus(session, { ecus: [becb] }, catalog.models, (_, value) => { scanned = value; }, { project: 'B78' });
+  await scanPsaEcus(session, { ecus: [becb] }, catalog.models, (_, value) => { scanned = value; }, { project: 'B78', compareScenarios: false });
   assert.equal(scanned.identity.variant, 'B78_V4');
   const reads = await readPsaParameters(session, model, ['C1', 'D8']);
   assert.equal(reads.find(({ parameter }) => parameter.id === 'C1').decoded.fields[0].value, '15 °C');

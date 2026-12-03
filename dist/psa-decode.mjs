@@ -143,6 +143,7 @@ export function correlatePsaIdentity(links, models, replies, project) {
       const part = extract(definition, data)?.data;
       if (!part?.length) continue;
       const reference = Array.from(part, hex).join('');
+      if (references.some(item => item.key === key && item.reference === reference && item.request === request)) continue;
       references.push({ key, reference, request });
       for (const [variant, details] of Object.entries(model.variants || {})) {
         if (details.cars?.length && !details.cars.includes(project)) continue;

@@ -35,6 +35,9 @@
 
 ### Changed
 
+- PSA scans now compare fixed and variable CAN framing for every probe, plus a documented extended UDS session, even after an earlier success. KWP retains its HAB/IS session commands in both framing modes.
+- ECU overviews, saved scans, History and trace exports retain per-scenario results. Later ECU reads reuse a successful connection profile, and scans stop with partial results if an acknowledged session cannot be closed. Existing trace replay remains supported.
+
 - Documented Safari with the beacio extension as the reported working iPhone setup and updated the connection prompts.
 
 - Replaced the manual scan pin selector with vehicle-specific diagnostic pinout guidance and removed cross-pin scan comparisons.

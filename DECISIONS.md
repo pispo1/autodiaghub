@@ -62,9 +62,21 @@ The pinned PSA-RE `diag/protocols/KWP-PSA2000.yml` documents cabin session start
 
 Every KWP scan probe, parameter batch, DTC read, and confirmed clear opens its session and validates the physically addressed positive reply first. Session start counts as an address response even when identification is unsupported; it does not confirm the model. Close an opened session before changing target or restoring generic OBD settings. Keep-alives run between requests after 900 ms idle, never concurrently with an outstanding reply. Long ECU replies and session timing still need hardware testing.
 
-The catalog remains pinned to `67f7581e7622410efdbb29c7eda3b86982b9b450`. This revision describes the B78 BSM_2010, COM2008P, FMUX, and AAS_UDS models as UDS, so they do not receive KWP handshakes. A different protocol for the actual modules requires exact ECU evidence and revised definitions. Defer variable-DLC/manual ISO-TP fallback until verified against the iCar Pro 2S; do not silently change framing across an entire scan.
+The catalog remains pinned to `67f7581e7622410efdbb29c7eda3b86982b9b450`. This revision describes the B78 BSM_2010, COM2008P, FMUX, and AAS_UDS models as UDS, so they do not receive KWP handshakes. A different protocol for the actual modules requires exact ECU evidence and revised definitions. The framing comparison in D-010 supersedes the earlier deferral of variable DLC. Manual ISO-TP framing remains deferred.
 
 B78 connector guidance describes separate IS (6/14) and diagnostic HAB (3/8) passes with a single-channel adapter and notes variable gateway reachability. This is guidance, not a software pin switch or verified reachability map. Saved scan format and comparisons remain unchanged; automatic merging of passes is not implemented.
+
+## D-010. Compare framing and diagnostic sessions during every live scan
+
+**Status** · Implemented with synthetic coverage. Complete vehicle comparison is pending.
+
+The supplied December 3 B78 Phase 2 / iCar Pro 2S trace adds a confirmed parking-assistance responder at `75D → 65D`: fixed-DLC identification and extended-session opening receive `NO DATA`, while `ATV1`, `1003`, and `22F080` receive positive replies and `1001` closes the session. The automatic scan still detects 10 of 32 entries; this manual AAS read establishes an eleventh responder. The trace supports a framing difference but does not isolate whether extended session is needed under variable DLC. Do not copy the private trace or vehicle identifiers into the repository.
+
+Run fixed/default, variable/default, and variable/extended UDS scenarios for every target, including after an earlier success. Gate `1003` on the model's pinned service `$10` and sessions `$03` and `$01`; label undocumented scenarios skipped. Compare fixed and variable framing for KWP with its existing HAB/IS dialogue. These operations change diagnostic session state only; no scan sends clear, configuration write, security access, or programming commands.
+
+Report per-scenario outcomes in the ECU overview, saved report, History, and trace-linked exchange ranges. Retain the first identification-capable profile for later reads on that live connection, preferring it over any session-only KWP profile. Close sessions and restore `ATV0` between scenarios and after reads. Stop if an acknowledged session cannot be restored, and preserve partial scan results. Duplicate captures of the same identity across scenarios must not make identification ambiguous.
+
+This comparison intentionally takes longer than the previous scan. Stop remains effective at an ECU boundary. Evaluate fixed versus variable coverage from the resulting vehicle traces before choosing a universal default; one successful AAS test does not establish compatibility for all models or adapters. The PSA-RE revision and catalog definitions remain unchanged.
 
 ## Open decisions
 

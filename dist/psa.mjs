@@ -62,7 +62,9 @@ export function parsePsaResponse(raw, request, responseId) {
 
 async function adapterSetting(session, command) {
   if (!replyLines(await session.command(command), command).includes('OK')) {
-    throw new Error('The adapter rejected ' + command + '. PSA diagnostics require configurable CAN headers and flow control.');
+    const error = new Error('The adapter rejected ' + command + '. PSA diagnostics require configurable CAN headers and flow control.');
+    error.command = command;
+    throw error;
   }
 }
 
@@ -186,16 +188,42 @@ const kwpSessions = {
 };
 export const recordedPsaCommand = Symbol('recorded PSA command');
 
-async function withTarget(session, model, operation) {
+function supportsExtendedSession(model) {
+  return model.protocol === 'UDS' && model.services?.includes('10') &&
+    Object.hasOwn(model.sessions || {}, '03') && Object.hasOwn(model.sessions || {}, '01');
+}
+
+export function psaScanScenarios(model) {
+  if (model.protocol === 'UDS') return [
+    { id: 'fixed-default', framing: 'fixed', session: 'default' },
+    { id: 'variable-default', framing: 'variable', session: 'default' },
+    ...(supportsExtendedSession(model)
+      ? [{ id: 'variable-extended', framing: 'variable', session: '1003' }] : []),
+  ];
+  const dialogue = model.protocol === 'KWP-PSA2000' && kwpSessions[model.kwpSession];
+  return ['fixed', 'variable'].map(framing => ({
+    id: framing + '-kwp', framing, session: dialogue?.open || 'default',
+  }));
+}
+
+export function psaConnectionLabel(profile) {
+  return (profile.framing === 'variable' ? 'Variable DLC' : 'Fixed DLC') + ' · ' +
+    (profile.session === 'default' ? 'Default session' : '$' + profile.session);
+}
+
+async function withTarget(session, model, operation, profile = model.connectionProfile) {
+  if (profile && (!['fixed', 'variable'].includes(profile.framing) ||
+      !psaScanScenarios(model).some(item => item.framing === profile.framing && item.session === profile.session))) {
+    throw new Error('This ECU has no supported connection profile.');
+  }
   await configureTarget(session, model);
-  if (model.protocol !== 'KWP-PSA2000') return operation(session);
-  const dialogue = kwpSessions[model.kwpSession];
-  if (!dialogue) throw new Error('This KWP ECU has no verified session profile.');
   const nextRecorded = session[recordedPsaCommand];
-  // Traces captured before session management may contain the read immediately after routing.
-  if (nextRecorded && readRequest.test(nextRecorded())) return operation(session);
+  const kwp = model.protocol === 'KWP-PSA2000';
+  const dialogue = kwp ? kwpSessions[model.kwpSession] :
+    profile?.session === '1003' ? { open: '1003', close: '1001' } : undefined;
+  if (kwp && !dialogue) throw new Error('This KWP ECU has no verified session profile.');
   let opened = false;
-  let primaryError;
+  let attempted = false;
   let lastReply = Date.now();
   const exchange = async (command) => {
     const response = parsePsaResponse(await session.command(command, 4500), command, model.responseId);
@@ -208,33 +236,51 @@ async function withTarget(session, model, operation) {
     return response;
   };
   try {
+    if (profile) await adapterSetting(session, profile.framing === 'variable' ? 'ATV1' : 'ATV0');
+    if (!dialogue) return await operation(session);
+    // Older traces may predate KWP session management.
+    if (!profile && nextRecorded && readRequest.test(nextRecorded())) return await operation(session);
+    attempted = true;
     const response = await exchange(dialogue.open);
     opened = true;
-    // Keep requests serialized. A keep-alive never races a pending diagnostic reply.
+    const keepAlive = kwp ? '3E' : model.services?.includes('3E') ? '3E00' : undefined;
     const active = {
       async command(command, timeout) {
-        if (nextRecorded ? nextRecorded() === '3E' : Date.now() - lastReply >= 900) await exchange('3E');
+        if (keepAlive && (nextRecorded ? nextRecorded() === keepAlive : Date.now() - lastReply >= 900)) {
+          await exchange(keepAlive);
+        }
         const raw = await session.command(command, timeout);
         lastReply = Date.now();
         return raw;
       },
     };
     return await operation(active, { request: dialogue.open, data: response.data });
-  } catch (error) {
-    primaryError = error;
-    throw error;
   } finally {
-    if (opened) {
+    let cleanupError;
+    if (opened || (attempted && !kwp)) {
+      // A failed UDS start can still have reached the ECU. Attempt default session too.
       try {
         await exchange(dialogue.close);
       } catch (error) {
-        throw new Error('Could not restore the ECU’s default diagnostic session.', { cause: primaryError ?? error });
+        if (opened || !(error instanceof OBDReplyError)) {
+          cleanupError = new Error('Could not restore the ECU’s default diagnostic session.', { cause: error });
+        }
       }
+    }
+    try {
+      if (profile && !session.closed) await adapterSetting(session, 'ATV0');
+    } catch (error) {
+      cleanupError ??= error;
+    }
+    if (cleanupError) {
+      session.close?.(cleanupError);
+      throw cleanupError;
     }
   }
 }
 
-export async function scanPsaEcus(session, variant, models, onResult, {
+// Preserve the exact request sequence for scans recorded before comparison support.
+async function scanPsaOnce(session, variant, models, onResult, {
   shouldStop = () => false, includeFaults = false, project,
 } = {}) {
   return withPsaAdapter(session, async () => {
@@ -296,6 +342,128 @@ export async function scanPsaEcus(session, variant, models, onResult, {
   });
 }
 
+// Compare every eligible scenario, including after an earlier successful response.
+export async function scanPsaEcus(session, variant, models, onResult, {
+  shouldStop = () => false, includeFaults = false, project, compareScenarios = true,
+} = {}) {
+  if (!compareScenarios) return scanPsaOnce(session, variant, models, onResult, { shouldStop, includeFaults, project });
+  let exchangeCount = 0;
+  const counted = {
+    async command(...args) { exchangeCount++; return session.command(...args); },
+    [recordedPsaCommand]: session[recordedPsaCommand],
+    close: error => session.close?.(error),
+    get closed() { return session.closed; },
+  };
+  return withPsaAdapter(counted, async () => {
+    for (const ecu of variant.ecus) {
+      if (shouldStop()) break;
+      if (!ecu.models.length) continue;
+      const probes = new Map();
+      for (const { key } of ecu.models) {
+        const model = models[key];
+        const signature = JSON.stringify([model.protocol, model.kwpSession, model.requestId,
+          model.responseId, model.probe, psaScanScenarios(model)]);
+        if (!probes.has(signature)) probes.set(signature, { model, keys: [] });
+        probes.get(signature).keys.push(key);
+      }
+      const scenarios = [];
+      const replies = [];
+      const matched = new Set();
+      const connectionProfiles = {};
+      const identified = new Set();
+      let rejected;
+      let invalid = false;
+      for (const { model, keys } of probes.values()) {
+        const plans = psaScanScenarios(model);
+        if (model.protocol === 'UDS' && !supportsExtendedSession(model)) plans.push({
+          id: 'variable-extended', framing: 'variable', session: '1003',
+          skipReason: 'Extended and default session services are not documented for this model.',
+        });
+        for (const profile of plans) {
+          const { skipReason, ...details } = profile;
+          const attempt = { ...details, requestId: model.requestId, responseId: model.responseId,
+            request: model.probe, modelKeys: keys, state: 'no-reply', replies: [], exchangeStart: exchangeCount };
+          if (skipReason) {
+            attempt.state = 'skipped';
+            attempt.error = skipReason;
+            attempt.exchangeEnd = exchangeCount;
+            scenarios.push(attempt);
+            continue;
+          }
+          const accept = (reply, identification = false) => {
+            attempt.state = 'detected';
+            attempt.replies.push(reply);
+            replies.push({ ...reply, scenario: profile.id });
+            for (const key of keys) {
+              matched.add(key);
+              if (!connectionProfiles[key] || (identification && !identified.has(key))) {
+                connectionProfiles[key] = { framing: profile.framing, session: profile.session };
+              }
+              if (identification) identified.add(key);
+            }
+          };
+          try {
+            await withTarget(counted, model, async (active, sessionReply) => {
+              // UDS extended-session acknowledgement alone is not model identification.
+              if (sessionReply) {
+                if (model.protocol === 'KWP-PSA2000') accept(sessionReply);
+                else attempt.replies.push(sessionReply);
+              }
+              const response = await requestRead(active, model, model.probe);
+              if (response.data?.length) accept({ request: model.probe, data: response.data, modelKeys: keys }, true);
+              else if (response.rejected !== undefined) {
+                attempt.rejected = response.rejected;
+                if (attempt.state !== 'detected') attempt.state = 'rejected';
+              } else if (attempt.state !== 'detected') attempt.state = 'invalid';
+            }, profile);
+          } catch (error) {
+            attempt.error = error.message;
+            if (error.command === 'ATV1') {
+              attempt.state = 'unsupported';
+            } else if (!(error instanceof OBDReplyError)) {
+              if (attempt.state !== 'detected') attempt.state = 'error';
+              attempt.exchangeEnd = exchangeCount;
+              scenarios.push(attempt);
+              // Preserve completed outcomes for an interrupted report before stopping.
+              if (!session[recordedPsaCommand] || matched.size || scenarios.length > 1) onResult(ecu.id, buildResult());
+              throw error;
+            }
+            if (error.rejected !== undefined) attempt.rejected = error.rejected;
+            if (!['detected', 'unsupported'].includes(attempt.state)) attempt.state = error.rejected !== undefined ? 'rejected' :
+              error.kind === 'invalid' ? 'invalid' : 'no-reply';
+          }
+          attempt.exchangeEnd = exchangeCount;
+          if (attempt.rejected !== undefined) rejected = attempt.rejected;
+          invalid ||= attempt.state === 'invalid';
+          scenarios.push(attempt);
+        }
+      }
+      function buildResult() {
+        const result = {
+          state: matched.size ? 'detected' : rejected !== undefined ? 'rejected' : invalid ? 'invalid' : 'no-reply',
+          modelKeys: [...matched], replies, rejected, scenarios, connectionProfiles,
+        };
+        if (matched.size) result.identity = correlatePsaIdentity(ecu.models, models, replies, project);
+        return result;
+      }
+      const result = buildResult();
+      const confirmedKey = result.identity?.key;
+      const key = confirmedKey ?? result.modelKeys[0];
+      const model = models[key];
+      if (includeFaults && (confirmedKey || matched.size === 1) && model?.readDtcs && !shouldStop()) {
+        try {
+          const faults = await withTarget(counted, model, active => readTargetDtcs(active, model), connectionProfiles[key]);
+          result.faults = faults.map(({ code }) => code);
+        } catch (error) {
+          result.faultError = error.message;
+          if (!(error instanceof OBDReplyError)) { onResult(ecu.id, result); throw error; }
+        }
+      }
+      onResult(ecu.id, result);
+    }
+  });
+}
+
 function checkedData(response) {
   if (response.rejected !== undefined) {
     throw new OBDReplyError('unconfirmed', 'The ECU rejected the read (NRC $' + hex(response.rejected) + ').');
@@ -304,7 +472,8 @@ function checkedData(response) {
 }
 
 export function availablePsaParameters(model, variant) {
-  const start = model?.protocol === 'KWP-PSA2000' ? kwpSessions[model.kwpSession]?.open : undefined;
+  const start = model?.connectionProfile?.session === '1003' ? '1003' :
+    model?.protocol === 'KWP-PSA2000' ? kwpSessions[model.kwpSession]?.open : undefined;
   return model?.parameters.filter(({ access, session, alternatives }) => access !== 'write' &&
     (!session || start === session || start === '10' + session) &&
     !alternatives?.some((layout) => layout.access === 'write' &&

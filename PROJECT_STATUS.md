@@ -2,6 +2,21 @@
 
 **Current phase** · ELM327 Health, General OBD-II, and PSA Diagnostics are implemented. Synthetic tests cover scan outcomes, parameter decoding, and UDS and PSA KWP trouble-code reads and clears. A user reported that AutoDiagHub works on iPhone in Safari with beacio. Offline reopening and specific hardware workflows are tracked below.
 
+## Framing comparison update — 2026-12-03
+
+The supplied B78 Phase 2 / Vgate iCar Pro 2S trace retains 10 automatic responders and adds AAS through a manual `ATV1` / `1003` / `22F080` sequence, with a successful `1001` closure. Fixed-DLC attempts receive `NO DATA`. This establishes 11 responding ECU addresses across automatic and manual tests, not 11 automatic detections. No private captures or identifying payloads were added to the repository.
+
+- [x] Compare fixed/default and variable/default identification for each live UDS target, including after success.
+- [x] Compare variable/extended identification where the exact model documents service `$10` and sessions `$03`/`$01`; record skipped definitions.
+- [x] Compare both framing modes for KWP using the model's existing HAB/IS sessions.
+- [x] Preserve scenario states, routes, replies, errors and exchange ranges in exports; display results live and in History.
+- [x] Reuse an identification-capable connection profile for later reads and confirmed clear operations on the same live connection.
+- [x] Verify synthetic early-success continuation, variable-only and extended-only responders, duplicate identity matches, unsupported framing, negative session replies, keep-alives, session cleanup, stop boundaries, partial reports, History retention, and legacy/new replay.
+- [ ] Run the new automatic comparison scan on the target B78 and review all scenario outcomes before deciding whether variable DLC can become the default.
+- [ ] Test AAS with variable framing and default-session identification separately from extended-session identification.
+
+Validation: `node --test` passes all six test files. Applicable acceptance cases checked include generic read-only support checks and valid/empty/invalid/disconnected replies, distinct scan outcomes, single-target confirmed clears with a fresh read and follow-up, and restored adapter settings. The automated comparison itself remains unverified on hardware; offline reopening remains pending.
+
 ## Latest integration evidence — 2026-12-01
 
 User-reported setup: C4 Picasso II B78 Phase 2, AEE2010, Vgate iCar Pro 2S reporting ELM327 v2.3 over BLE, connected through pins 3/8 (11-bit CAN, 500 kbit/s). UDS responders are reported on this setup; KWP scan attempts send `2180` without opening a session and receive `NO DATA`. No raw trace file was supplied in this change. Vehicle year/engine, iOS/Bluefy versions, and offline reopening remain unrecorded or unverified. These reports do not validate the new session implementation.
@@ -12,7 +27,7 @@ User-reported setup: C4 Picasso II B78 Phase 2, AEE2010, Vgate iCar Pro 2S repor
 - [x] Explain B78 IS/HAB physical scan passes and keep ECU models labeled unconfirmed.
 - [ ] Verify new HAB/IS session sequences and keep-alive timing with the target devices, including long replies and session-end acknowledgements.
 - [ ] Resolve actual BSM/HDC/FMUX/AAS protocol identity against exact ECU references if missing: the pinned B78 models are UDS, not KWP.
-- [ ] Verify an iCar Pro 2S framing fallback if session start still receives `NO DATA`; automatic variable-DLC/manual framing is not implemented.
+- [x] Implement the fixed/variable framing comparison in D-010; manual ISO-TP framing remains deferred.
 
 Validation for this change: all four synthetic test suites pass (`node --test`), including generic codes/empty/invalid/disconnected replies, read-only generic support checks, scan outcomes and stopping, KWP session setup and cleanup, parameter reads and keep-alives, and one confirmed clear with follow-up reads. All 56 KWP model routes and the scan profiles' network memberships were checked against the pinned upstream YAML. The bundled catalog differs only by added KWP session metadata. The Ruby generator was updated but could not be run in this environment because Ruby is unavailable; its equivalent catalog transformation was checked structurally. Hardware and Bluefy offline acceptance criteria remain pending.
 
@@ -56,7 +71,7 @@ Validation for this change: all four synthetic test suites pass (`node --test`),
 - [ ] Validate additional ECU routes and representative captures before extending live scan coverage. Add decoders for mapped and multiplexed parameter layouts once verified samples are available.
 - [x] Bundle and display the six B78 Phase 2 definitions with conflicting CAN IDs for offline decoding.
 - [x] Add raw read-only command batches to the Adapter tab and verify command validation, session cleanup, and adapter restoration with simulated replies.
-- [ ] Verify the parking assistance session and variable-length CAN frames on the target B78 and adapter.
+- [x] Review the supplied parking-assistance trace showing positive variable-DLC session, identification, and closure replies; automated comparison validation is pending.
 - [ ] Verify the actual socket CAN IDs for the B78 Phase 2 steering-wheel controls, both front wipers, rain/light sensor, diesel additive pump, and touchscreen.
 - [ ] Match the target C4 Picasso to a bundled profile and verify its ECU reachability and read results in Safari with beacio.
 - [ ] Verify which UDS ECU models support fault freeze-frame reads and how their records are decoded.

@@ -11,12 +11,23 @@ export const scanStateLabels = {
   'no-reply': 'No matching reply',
 };
 
+const validConnectionProfile = profile => profile && ['fixed', 'variable'].includes(profile.framing) &&
+  ['default', '1003', '10C0', '81'].includes(profile.session);
+const validScenario = attempt => validConnectionProfile(attempt) && typeof attempt.id === 'string' &&
+  typeof attempt.request === 'string' && typeof attempt.requestId === 'string' && typeof attempt.responseId === 'string' &&
+  ['detected', 'rejected', 'invalid', 'no-reply', 'unsupported', 'skipped', 'error'].includes(attempt.state) &&
+  optionalText(attempt.error) && (attempt.rejected === undefined ||
+    (Number.isInteger(attempt.rejected) && attempt.rejected >= 0 && attempt.rejected <= 255));
+
 function validScan(scan) {
   return [scan.vehicle, scan.variant, scan.variantId, scan.adapter, scan.firmware].every(value => typeof value === 'string') &&
     [undefined, '', '6/14', '3/8'].includes(scan.pinPair) && ['complete', 'stopped', 'interrupted'].includes(scan.outcome) &&
     Number.isInteger(scan.total) && scan.total > 0 && Array.isArray(scan.ecus) && scan.ecus.length <= scan.total &&
     scan.ecus.every(ecu => typeof ecu?.id === 'string' && typeof ecu.name === 'string' &&
       typeof ecu.state === 'string' && Object.hasOwn(scanStateLabels, ecu.state) && optionalText(ecu.faultError) &&
+      (ecu.scenarios === undefined || (Array.isArray(ecu.scenarios) && ecu.scenarios.every(validScenario))) &&
+      (ecu.connectionProfiles === undefined || (ecu.connectionProfiles && typeof ecu.connectionProfiles === 'object' &&
+        !Array.isArray(ecu.connectionProfiles) && Object.values(ecu.connectionProfiles).every(validConnectionProfile))) &&
       (ecu.rejected === undefined || (Number.isInteger(ecu.rejected) && ecu.rejected >= 0 && ecu.rejected <= 255)) &&
       (ecu.faults === undefined || (Array.isArray(ecu.faults) && ecu.faults.every(code => typeof code === 'string'))));
 }
@@ -85,12 +96,18 @@ export function scanSummary(scan) {
 }
 
 export function scanRows(scan) {
-  return scan.ecus.map(({ name, id, state, rejected, faults, faultError }) => ({
+  return scan.ecus.flatMap(({ name, id, state, rejected, faults, faultError, scenarios = [] }) => [{
     label: name + ' (' + id + ')',
     value: [scanStateLabels[state], rejected === undefined || state !== 'rejected' ? '' :
       'NRC $' + rejected.toString(16).toUpperCase().padStart(2, '0'),
     faults ? (faults.join(', ') || 'No matching fault codes') : faultError].filter(Boolean).join(' · '),
-  }));
+  }, ...scenarios.map(attempt => ({
+    label: id + ' · ' + (attempt.framing === 'variable' ? 'Variable DLC' : 'Fixed DLC') + ' · ' +
+      (attempt.session === 'default' ? 'Default session' : '$' + attempt.session) + ' · $' + attempt.request,
+    value: [scanStateLabels[attempt.state] || attempt.state,
+      attempt.rejected === undefined ? '' : 'NRC $' + attempt.rejected.toString(16).toUpperCase().padStart(2, '0'),
+      attempt.error].filter(Boolean).join(' · '),
+  }))]);
 }
 
 export function compareScans(previous, selected) {
@@ -142,6 +159,7 @@ export function traceSession(session, { timestamped = false } = {}) {
   const exchanges = [];
   return {
     exchanges,
+    get closed() { return session.closed; },
     async command(request, timeout) {
       const exchange = { request };
       if (timestamped) exchange.startedAt = new Date().toISOString();

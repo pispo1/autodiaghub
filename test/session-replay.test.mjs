@@ -53,11 +53,11 @@ test('recovers documented PSA parameters and completed scan probes from legacy t
   assert.equal(reading.rows[0].value, '15 °C');
   assert.equal(reading.explanations[0].revision, catalog.revision);
   const scan = fixture('Scanning ECUs', replies, context);
-  await scanPsaEcus(scan.session, { ecus: [becb] }, catalog.models, () => {}, { project: 'B78' });
+  await scanPsaEcus(scan.session, { ecus: [becb] }, catalog.models, () => {}, { project: 'B78', compareScenarios: false });
   // The legacy scan parser requires the recorded probes to match the selected profile in order.
   assert.equal(await recoverReplayReading(scan.entry, catalog, 'Test adapter'), null);
   const fullScan = fixture('Scanning ECUs', replies, context);
-  await scanPsaEcus(fullScan.session, b78, catalog.models, () => {}, { project: 'B78' });
+  await scanPsaEcus(fullScan.session, b78, catalog.models, () => {}, { project: 'B78', compareScenarios: false });
   const recoveredScan = await recoverReplayReading(fullScan.entry, catalog, 'Test adapter');
   assert.equal(recoveredScan.outcome, 'complete');
   assert.equal(recoveredScan.ecus.find(({ id }) => id === 'BECB').identity.variant, 'B78_V4');
@@ -92,4 +92,25 @@ test('preserves operation boundaries, raw errors, and snapshots stored by newer 
   assert.equal(await recoverReplayReading(second), null);
   assert.throws(() => replayEntries({ ...trace, operations: [{ ...trace.operations[0], exchangeCount: 3 }] }),
     /invalid operation boundaries/);
+});
+
+test('replays comparison outcomes and parameter reads with a recovered variable extended profile', async () => {
+  const model = { protocol: 'UDS', requestId: '75D', responseId: '65D', probe: '22F080',
+    services: ['10', '22'], sessions: { '01': 'Default', '03': 'Extended' },
+    parameters: [{ id: 'F080', name: 'Identity', length: 1, fields: [] }] };
+  const node = { id: 'TEST', name: 'Synthetic ECU', models: [{ key: 'test', name: 'Synthetic' }] };
+  const variant = { id: 'test', label: 'Synthetic', scanAvailable: true, ecus: [node] };
+  const synthetic = { models: { test: model }, vehicles: [{ code: 'TEST', source: 'cars/TEST.yml', variants: [variant] }] };
+  const context = { vehicle: 'TEST', variant: 'test', ecu: 'TEST', model: 'test' };
+  const replies = { '22F080': '65D 04 62 F0 80 01', '1003': '65D 02 50 03', '1001': '65D 02 50 01' };
+  const scan = fixture('Scanning ECUs', replies, context);
+  await scanPsaEcus(scan.session, variant, synthetic.models, () => {});
+  const recovered = await recoverReplayReading(scan.entry, synthetic, 'Synthetic adapter');
+  assert.equal(recovered.outcome, 'complete');
+  assert.deepEqual(recovered.ecus[0].scenarios.map(s => s.state), ['detected', 'detected', 'detected']);
+  const parameters = fixture('Reading 1 selected parameters', replies, context);
+  await readPsaParameters(parameters.session, { ...model, connectionProfile: { framing: 'variable', session: '1003' } }, ['F080']);
+  const reading = await recoverReplayReading(parameters.entry, synthetic, 'Synthetic adapter');
+  assert.equal(reading.modeId, 'PSA');
+  assert.equal(reading.rows[0].value, '01');
 });

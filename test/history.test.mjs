@@ -3,7 +3,7 @@ import test from 'node:test';
 import {
   compareScans, deleteReading, historyBackupFile, importHistoryBackup, listReadings, makePsaReading, makePsaScan,
   makeReading, rawExchangeFile, saveReading,
-  scanBaselines, scanSummary, traceSession, trendFor,
+  scanBaselines, scanRows, scanSummary, traceSession, trendFor,
 } from '../dist/history.mjs';
 import { createSessionTrace, readSessionTrace, saveSessionTrace, sessionTraceFile, sessionTraceKey } from '../dist/session-trace.mjs';
 
@@ -202,4 +202,28 @@ test('exports the latest session independently of saved readings and rejects old
   assert.deepEqual(listReadings(storage), []);
   storage.setItem(sessionTraceKey, '{');
   assert.equal(readSessionTrace(storage), null);
+});
+
+test('scan history retains comparison outcomes and profiles through save and export', () => {
+  const storage = memoryStorage();
+  const scenarios = ['fixed', 'variable'].map(framing => ({
+    id: framing + '-default', framing, session: 'default', request: '22F080',
+    requestId: '75D', responseId: '65D', state: framing === 'fixed' ? 'no-reply' : 'detected',
+  }));
+  const scan = makePsaScan({ vehicle: 'SYNTHETIC', variant: 'Test', variantId: 'test',
+    adapter: 'Synthetic adapter', firmware: 'test', time: 100, total: 1, outcome: 'complete',
+    exchanges: [{ request: '22F080', response: '65D 04 62 F0 80 01' }],
+    ecus: [{ id: 'TEST', name: 'Synthetic ECU', state: 'detected', scenarios,
+      connectionProfiles: { test: { framing: 'variable', session: 'default' } } }],
+  });
+  assert.ok(scan);
+  saveReading(storage, scan);
+  const [saved] = listReadings(storage);
+  assert.deepEqual(saved.ecus[0].scenarios, scenarios);
+  assert.deepEqual(JSON.parse(rawExchangeFile(saved).contents).ecus[0].connectionProfiles,
+    scan.ecus[0].connectionProfiles);
+  assert.equal(scanRows(saved).length, 3);
+  assert.match(scanRows(saved)[2].label, /Variable DLC/);
+  assert.equal(makePsaScan({ ...scan, ecus: [{ ...scan.ecus[0],
+    connectionProfiles: { test: { framing: 'variable', session: '1002' } } }] }), null);
 });

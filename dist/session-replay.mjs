@@ -107,6 +107,7 @@ async function recoverPsa(recorded, entry, catalog, time, adapter) {
       await scanPsaEcus(recorded, profile, catalog.models, (id, result) => {
         ecus.push({ id, name: profile.ecus.find((item) => item.id === id).name, ...result });
       }, { project: car.source.split('/').pop().replace(/\.yml$/, ''), includeFaults,
+        compareScenarios: entry.exchanges.some(({ request }) => /^ATV[01]$/.test(request)),
         shouldStop: () => recorded.peek() === 'ATD' });
     } catch {
       interrupted = true;
@@ -122,8 +123,14 @@ async function recoverPsa(recorded, entry, catalog, time, adapter) {
 
   const node = profile.ecus.find(({ id }) => id === ecu);
   const link = node?.models.find((candidate) => candidate.key === key);
-  const model = link && catalog.models[key];
+  let model = link && catalog.models[key];
   if (!model) return null;
+  const framing = entry.exchanges.find(({ request }) => /^ATV[01]$/.test(request))?.request;
+  if (framing) model = { ...model, connectionProfile: {
+    framing: framing === 'ATV1' ? 'variable' : 'fixed',
+    session: model.protocol === 'KWP-PSA2000' ? (model.kwpSession === 'IS' ? '81' : '10C0') :
+      entry.exchanges.some(({ request }) => request === '1003') ? '1003' : 'default',
+  } };
   const context = { vehicle, variant: profile.label, variantId: variant, ecu: node.name + ' (' + node.id + ')',
     model: link.name, modelKey: key, protocol: model.protocol, exchanges: entry.exchanges };
   if (entry.name === 'Reading ECU trouble codes') {
