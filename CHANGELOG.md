@@ -4,6 +4,10 @@
 
 ### Added
 
+- Automatically select the B78 Phase 2 CIROCCO instrument cluster when its documented equipment reference matches the scan reply.
+- Automatically select the matched ECU model when a part reference identifies one model with multiple possible software variants, including BSI2010_EV on B78.
+- Added automatic Bosch EDC17C60 identification and read-only diagnostics for B78 Phase 2.
+- Added the verified touchscreen and VCI identification routes to the regular B78 Phase 2 scan. The optional scan now checks the three remaining candidate routes.
 - Displayed the app version in the header and added **Clear saved history** for saved readings, ECU snapshots, and scans.
 - Added an opt-in B78 Phase 2 scan pass for additional read-only ECU routes and part-reference matching.
 - Added the experimental VCI extended-address route to the B78 Phase 2 scan option and session exports.

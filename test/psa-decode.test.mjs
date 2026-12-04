@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { correlatePsaIdentity, decodePsaReply, inspectPsaParameter } from '../dist/psa-decode.mjs';
+import { correlatePsaIdentity, decodePsaReply, identifiedPsaModelKey, inspectPsaParameter } from '../dist/psa-decode.mjs';
 import { parsePsaResponse, readPsaParameters, scanPsaEcus } from '../dist/psa.mjs';
 
 const catalog = JSON.parse(readFileSync(new URL('../dist/psa/catalog.json', import.meta.url)));
@@ -69,7 +69,36 @@ test('correlates an actual reference with the selected project instead of inferr
   assert.equal(correlatePsaIdentity(becb.models, catalog.models, [reply], 'B5').confidence, 'unmatched');
   assert.equal(correlatePsaIdentity(becb.models, catalog.models, [{ ...reply, data: [0x98] }], 'B78').confidence, 'responding');
   const duplicates = [{ key }, { key: 'other' }];
-  assert.equal(correlatePsaIdentity(duplicates, { [key]: model, other: model }, [reply], 'B78').confidence, 'ambiguous');
+  const ambiguous = correlatePsaIdentity(duplicates, { [key]: model, other: model }, [reply], 'B78');
+  assert.equal(ambiguous.confidence, 'ambiguous');
+  assert.equal(identifiedPsaModelKey(ambiguous), undefined);
+});
+
+test('selects BSI2010_EV when its part reference matches multiple software variants of the same model', () => {
+  const bsi = phase2.ecus.find(({ id }) => id === 'BSI');
+  const expected = bsi.models.find(({ name }) => name === 'BSI2010_EV').key;
+  const reply = { request: '22F080', data: [0x98, 0x09, 0x15, 0x48, 0x80, ...Array(17).fill(0)] };
+  const identity = correlatePsaIdentity(bsi.models, catalog.models, [reply], 'B78');
+  assert.equal(identity.matches.length, 15);
+  assert.equal(identifiedPsaModelKey(identity), expected);
+  assert.equal(identity.variant, undefined);
+});
+
+test('matches the B78 Phase 2 CIROCCO equipment reference on the existing shared cluster route', () => {
+  const cmb = phase2.ecus.find(({ id }) => id === 'CMB');
+  const cirocco = cmb.models.find(({ name }) => name === 'CIROCCO');
+  const cluster = cmb.models.find(({ name }) => name === 'CLUSTER_UDS');
+  const software = { request: '22F0FE', data: [...Array(21).fill(0), 0x92, 0x32, 0x41], modelKeys: [cirocco.key] };
+  const equipment = { request: '22F080', data: [0x98, 0x13, 0x59, 0x02, 0x80, ...Array(17).fill(0)],
+    modelKeys: [cluster.key] };
+  const identify = (...replies) => correlatePsaIdentity(cmb.models, catalog.models, replies, 'B78');
+  const identity = identify(software, equipment);
+  assert.deepEqual(identity.modelMatch, { key: cirocco.key, reference: '9813590280', request: '22F080' });
+  assert.equal(identifiedPsaModelKey(identity), cirocco.key);
+  assert.equal(identity.variant, undefined);
+  assert.equal(identifiedPsaModelKey(identify(equipment)), undefined);
+  assert.equal(identifiedPsaModelKey(identify(software, { ...equipment, modelKeys: [] })), undefined);
+  assert.equal(identifiedPsaModelKey(identify(software, { ...equipment, data: equipment.data.slice(0, 5) })), undefined);
 });
 
 test('uses the captured session workflow to scan BECB and read its selected LIDs', async () => {

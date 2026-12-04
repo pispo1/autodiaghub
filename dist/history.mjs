@@ -121,10 +121,11 @@ export function scanRows(scan) {
     faults ? (faults.join(', ') || 'No matching fault codes') : faultError].filter(Boolean).join(' · '),
   }, ...scenarios.map(attempt => ({
     label: id + ' · ' + (attempt.framing === 'variable' ? 'Variable DLC' : 'Fixed DLC') + ' · ' +
-      (attempt.session === 'default' ? 'Default session' : '$' + attempt.session) + ' · $' + attempt.request,
+      (attempt.session === 'default' ? 'Default session' : '$' + attempt.session) + ' · $' + attempt.request +
+      (attempt.extendedAddress ? ' · L' + attempt.extendedAddress : ''),
     value: [scanStateLabels[attempt.state] || attempt.state,
       attempt.rejected === undefined ? '' : 'NRC $' + attempt.rejected.toString(16).toUpperCase().padStart(2, '0'),
-      attempt.error].filter(Boolean).join(' · '),
+      attempt.identity?.variant, attempt.error].filter(Boolean).join(' · '),
   }))]);
   return rows.concat(additionalRouteRows(scan.additionalRoutes));
 }

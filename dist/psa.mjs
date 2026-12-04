@@ -198,6 +198,7 @@ function supportsExtendedSession(model) {
 }
 
 export function psaScanScenarios(model) {
+  if (model.identificationOnly) return [{ id: 'variable-default', framing: 'variable', session: 'default' }];
   if (model.protocol === 'UDS') return [
     { id: 'fixed-default', framing: 'fixed', session: 'default' },
     { id: 'variable-default', framing: 'variable', session: 'default' },
@@ -367,7 +368,7 @@ export async function scanPsaEcus(session, variant, models, onResult, {
       for (const { key } of ecu.models) {
         const model = models[key];
         const signature = JSON.stringify([model.protocol, model.kwpSession, model.requestId,
-          model.responseId, model.probe, psaScanScenarios(model)]);
+          model.responseId, model.probe, model.extendedAddress, model.identificationOnly, psaScanScenarios(model)]);
         if (!probes.has(signature)) probes.set(signature, { model, keys: [] });
         probes.get(signature).keys.push(key);
       }
@@ -380,11 +381,11 @@ export async function scanPsaEcus(session, variant, models, onResult, {
       let invalid = false;
       for (const { model, keys } of probes.values()) {
         const plans = psaScanScenarios(model).filter(({ framing }) => !variableOnly || framing === 'variable');
-        if (scanMode === 'quick') {
+        if (scanMode === 'quick' && plans.length > 1) {
           // Preserve the attempt order for older traces that included a fixed fallback.
           [plans[0], plans[1]] = [plans[1], plans[0]];
         }
-        if (model.protocol === 'UDS' && !supportsExtendedSession(model)) plans.push({
+        if (model.protocol === 'UDS' && !model.identificationOnly && !supportsExtendedSession(model)) plans.push({
           id: 'variable-extended', framing: 'variable', session: '1003',
           skipReason: 'Extended and default session services are not documented for this model.',
         });
@@ -392,6 +393,7 @@ export async function scanPsaEcus(session, variant, models, onResult, {
           const { skipReason, ...details } = profile;
           const attempt = { ...details, requestId: model.requestId, responseId: model.responseId,
             request: model.probe, modelKeys: keys, state: 'no-reply', replies: [], exchangeStart: exchangeCount };
+          if (model.extendedAddress) attempt.extendedAddress = model.extendedAddress;
           if (skipReason) {
             attempt.state = 'skipped';
             attempt.error = skipReason;
@@ -418,8 +420,23 @@ export async function scanPsaEcus(session, variant, models, onResult, {
                 if (model.protocol === 'KWP-PSA2000') accept(sessionReply);
                 else attempt.replies.push(sessionReply);
               }
-              const response = await requestRead(active, model, model.probe);
-              if (response.data?.length) accept({ request: model.probe, data: response.data, modelKeys: keys }, true);
+              const response = model.extendedAddress
+                ? await readIdentification(active, model.probe, model.responseId, model.extendedAddress)
+                : await requestRead(active, model, model.probe);
+              if (response.data?.length) {
+                const reply = { request: model.probe, data: response.data, modelKeys: keys };
+                if (model.identificationOnly) {
+                  const identity = correlatePsaIdentity(ecu.models, models, [reply], project);
+                  if (identity.confidence !== 'high') {
+                    attempt.replies.push(reply);
+                    attempt.state = 'invalid';
+                    attempt.error = 'The reply did not match a documented part reference for this vehicle.';
+                    return;
+                  }
+                  attempt.identity = identity;
+                }
+                accept(reply, true);
+              }
               else if (response.rejected !== undefined) {
                 attempt.rejected = response.rejected;
                 if (attempt.state !== 'detected') attempt.state = 'rejected';
@@ -427,7 +444,7 @@ export async function scanPsaEcus(session, variant, models, onResult, {
             }, profile);
           } catch (error) {
             attempt.error = error.message;
-            if (error.command === 'ATV1') {
+            if (unsupportedRouteSetting(error, model.extendedAddress)) {
               attempt.state = 'unsupported';
             } else if (!(error instanceof OBDReplyError)) {
               if (attempt.state !== 'detected') attempt.state = 'error';
@@ -453,14 +470,20 @@ export async function scanPsaEcus(session, variant, models, onResult, {
           state: matched.size ? 'detected' : rejected !== undefined ? 'rejected' : invalid ? 'invalid' : 'no-reply',
           modelKeys: [...matched], replies, rejected, scenarios, connectionProfiles,
         };
-        if (matched.size) result.identity = correlatePsaIdentity(ecu.models, models, replies, project);
+        if (matched.size) {
+          const primary = ecu.models.filter(({ key }) => !models[key].identificationOnly);
+          const links = primary.some(({ key }) => matched.has(key)) ? primary : ecu.models;
+          result.identity = correlatePsaIdentity(links, models, replies, project);
+        }
         return result;
       }
       const result = buildResult();
-      const confirmedKey = result.identity?.key;
-      const key = confirmedKey ?? result.modelKeys[0];
+      const liveKeys = result.modelKeys.filter(key => !models[key].identificationOnly);
+      const confirmedKey = liveKeys.includes(result.identity?.key) ? result.identity.key : undefined;
+      const key = confirmedKey ?? liveKeys[0];
       const model = models[key];
-      if (includeFaults && (confirmedKey || matched.size === 1) && model?.readDtcs && !shouldStop()) {
+      if (includeFaults && (confirmedKey || (liveKeys.length === 1 && !model.requiresIdentification)) &&
+          model?.readDtcs && !shouldStop()) {
         try {
           const faults = await withTarget(counted, model, active => readTargetDtcs(active, model), connectionProfiles[key]);
           result.faults = faults.map(({ code }) => code);
@@ -476,19 +499,21 @@ export async function scanPsaEcus(session, variant, models, onResult, {
 
 // Exact B78 Phase 2 models from the DiagBox comparison. Each route is a read-only candidate.
 const additionalB78Routes = [
-  { names: ['EMF_DGT_LVDS_BD'], requestId: '743', responseId: '643' },
+  { names: ['EMF_DGT_LVDS_BD'], requestId: '743', responseId: '643', legacyVersion: 1 },
   { names: ['MOTED_UDS', 'MOTEV_UDS', 'CDPL_UDS_HELLA'], requestId: '730', responseId: '710' },
   { names: ['PADDGO_INERGY'], requestId: '731', responseId: '711' },
   // Alternate CAN route published for PADDGO_INERGY in arduino-psa-diag/ECU_LIST.md.
   { names: ['PADDGO_INERGY'], requestId: '6C1', responseId: '601', catalogRequestId: '731', catalogResponseId: '711' },
-  { names: ['VCI'], requestId: '6C8', responseId: '628', extendedAddress: '48' },
+  { names: ['VCI'], requestId: '6C8', responseId: '628', extendedAddress: '48', legacyVersion: 2 },
 ];
 
-export function additionalPsaRoutes(variant, models, project) {
+export function additionalPsaRoutes(variant, models, project, recordedVersion = 0) {
   if (project !== 'B78' || variant?.id !== 'phase2' || variant.architecture !== 'AEE2010.ev') return [];
-  const links = variant.ecus.flatMap(({ referenceModels = [] }) => referenceModels);
-  return additionalB78Routes.flatMap(({ names, requestId, responseId, extendedAddress,
+  const links = variant.ecus.flatMap(({ models: live, referenceModels = [] }) =>
+    [...referenceModels, ...live.filter(({ key }) => models[key].identificationOnly)]);
+  return additionalB78Routes.flatMap(({ names, requestId, responseId, extendedAddress, legacyVersion,
     catalogRequestId = requestId, catalogResponseId = responseId }) => {
+    if (legacyVersion && recordedVersion < legacyVersion) return [];
     const candidates = links.filter(({ name, key }) => {
       const model = models[key];
       return names.includes(name) && model?.protocol === 'UDS' && model.probe === '22F080' &&
@@ -499,11 +524,14 @@ export function additionalPsaRoutes(variant, models, project) {
 }
 
 function extendedAddressSettings(address) {
-  // The VCI probe tests the same selector for the adapter's receive address.
   return [['ATTA' + address, 'ATTAF1'], ['ATCEA' + address, 'ATCEA'], ['ATFCSD' + address + '300000', 'ATFCSD300000']];
 }
 
-async function readAdditionalIdentification(session, request, responseId, extendedAddress) {
+function unsupportedRouteSetting(error, address) {
+  return error.command === 'ATV1' || (address && extendedAddressSettings(address).some(([command]) => command === error.command));
+}
+
+async function readIdentification(session, request, responseId, extendedAddress, { allowMultiple = false } = {}) {
   const restore = [];
   try {
     if (extendedAddress) {
@@ -513,7 +541,7 @@ async function readAdditionalIdentification(session, request, responseId, extend
       }
     }
     const raw = await session.command(request, 4500);
-    return parsePsaResponse(raw, request, responseId, { allowMultiple: true, extendedAddress });
+    return parsePsaResponse(raw, request, responseId, { allowMultiple, extendedAddress });
   } finally {
     if (!session.closed) {
       for (const command of restore) await adapterSetting(session, command);
@@ -532,7 +560,7 @@ export async function scanAdditionalPsaRoutes(session, routes, models, project, 
       if (extendedAddress) result.extendedAddress = extendedAddress;
       try {
         await withTarget(session, model, async (active) => {
-          const response = await readAdditionalIdentification(active, request, responseId, extendedAddress);
+          const response = await readIdentification(active, request, responseId, extendedAddress, { allowMultiple: true });
           if (response.rejected !== undefined) {
             result.state = 'rejected';
             result.note = 'NRC $' + hex(response.rejected);
@@ -565,8 +593,7 @@ export async function scanAdditionalPsaRoutes(session, routes, models, project, 
         }, { framing: 'variable', session: 'default' });
       } catch (error) {
         result.note = error.message;
-        if (error.command === 'ATV1' || (extendedAddress &&
-            extendedAddressSettings(extendedAddress).some(([command]) => command === error.command))) result.state = 'unsupported';
+        if (unsupportedRouteSetting(error, extendedAddress)) result.state = 'unsupported';
         else if (error instanceof OBDReplyError) result.state = error.kind === 'invalid' ? 'invalid' : 'no-reply';
         else {
           result.state = 'error';
@@ -606,6 +633,7 @@ export function ecuIdentificationIds(model, variant) {
 }
 
 export async function readPsaParameters(session, model, parameterIds, onProgress = () => {}, variant) {
+  if (model.identificationOnly) throw new Error('This route is verified for scan identification only.');
   const selected = new Set(parameterIds);
   const parameters = availablePsaParameters(model, variant).filter(({ id }) => selected.has(id));
   if (!parameters.length || parameters.length !== selected.size) {

@@ -111,10 +111,8 @@ test('bundles all pinned PSA-RE vehicle files and variants without widening live
   assert.equal(catalog.vehicles.find(({ code }) => code === 'TPV').variants[0].ecus.length, 0);
 });
 
-test('exposes six B78 Phase 2 CAN address conflicts as offline definitions', () => {
+test('bundles B78 Phase 2 addresses confirmed on the vehicle and keeps other conflicts offline', () => {
   const expected = [
-    ['HDC', 'VCI', '742/642', '6C8/628'],
-    ['EMF', 'EMF_DGT_LVDS_BD', '765/665', '743/643'],
     ['CDPL', 'CDPL_UDS_HELLA', '74A/64A', '730/710'],
     ['ADDGO', 'PADDGO_INERGY', '775/675', '731/711'],
     ['ESV', 'MOTED_UDS', '779/679', '730/710'],
@@ -128,6 +126,14 @@ test('exposes six B78 Phase 2 CAN address conflicts as offline definitions', () 
       return [ecu.id, name, nodeRequestId + '/' + nodeResponseId, model.requestId + '/' + model.responseId];
     }));
   assert.deepEqual(references, expected);
+  const promoted = phase2.ecus.flatMap(ecu => ecu.models.flatMap(({ name, key }) => {
+    const model = catalog.models[key];
+    return model.identificationOnly ? [[ecu.id, name, model.requestId, model.responseId, model.extendedAddress]] : [];
+  }));
+  assert.deepEqual(promoted, [
+    ['HDC', 'VCI', '6C8', '628', '48'],
+    ['EMF', 'EMF_DGT_LVDS_BD', '743', '643', undefined],
+  ]);
 });
 
 test('reassembles addressed CAN frames and rejects incomplete or wrong-address replies', () => {
@@ -439,54 +445,98 @@ function additionalIdentityReply(responseId, reference, selector) {
   return frames.join('\r');
 }
 
+test('identifies the B78 Phase 2 EDC17C60 on the shared CMM probe and reads faults only after a match', async () => {
+  const cmm = phase2.ecus.find(({ id }) => id === 'CMM');
+  const link = cmm.models.find(({ name }) => name === 'EDC17C60');
+  const model = catalog.models[link.key];
+  assert.equal(model.clearDtcs, false);
+  for (const [part, matched] of [['923706', true], ['999999', false]]) {
+    const session = comparisonAdapter(({ command }) => {
+      if (command === '22F0FE') {
+        return '688 10 1B 62 F0 FE 00 00 00\r688 21 00 00 00 00 00 00 00\r' +
+          '688 22 00 00 00 00 00 00 00\r688 23 00 00 00 00 ' + part.match(/../g).join(' ');
+      }
+      if (command === '190209') return '688 03 59 02 FF';
+    });
+    let result;
+    await scanPsaEcus(session, { ecus: [cmm] }, catalog.models, (_, value) => { result = value; },
+      { project: 'B78', includeFaults: true });
+    assert.equal(result.identity?.key, matched ? link.key : undefined);
+    assert.equal(result.identity?.variant, matched ? 'B78_V20' : undefined);
+    assert.deepEqual(session.commands.filter(command => !command.startsWith('AT')),
+      matched ? ['22F0FE', '190209'] : ['22F0FE']);
+  }
+});
+
 test('extra B78 probes check each route once and require a matching part reference for each ECU', async () => {
   const routes = additionalPsaRoutes(phase2, catalog.models, 'B78');
-  assert.deepEqual(routes.map(({ requestId }) => requestId), ['743', '730', '731', '6C1', '6C8']);
+  assert.deepEqual(routes.map(({ requestId }) => requestId), ['730', '731', '6C1']);
   assert.deepEqual(additionalPsaRoutes({ ...phase2, id: 'phase1' }, catalog.models, 'B78'), []);
   const session = comparisonAdapter(({ command, header, framing }) => {
     if (command !== '22F080') return;
     assert.equal(framing, 'variable');
     return {
-      '743': additionalIdentityReply('643', '9813040980'),
       '730': ['9816172880', '9816172980'].map((reference) => additionalIdentityReply('710', reference)).join('\r'),
       '731': additionalIdentityReply('711', '1234567890'),
-      '6C8': additionalIdentityReply('628', '9816746477', '48'),
     }[header];
   });
   const results = [];
   await scanAdditionalPsaRoutes(session, routes, catalog.models, 'B78', (result) => results.push(result));
-  assert.deepEqual(results.map(({ state }) => state), ['detected', 'detected', 'unmatched', 'no-reply', 'detected']);
-  assert.equal(results[0].matches[0].variant, 'B78_V1');
-  assert.deepEqual(results[1].matches, [
+  assert.deepEqual(results.map(({ state }) => state), ['detected', 'unmatched', 'no-reply']);
+  assert.deepEqual(results[0].matches, [
     { name: 'MOTED_UDS', reference: '9816172880' },
     { name: 'MOTEV_UDS', reference: '9816172980' },
   ]);
-  assert.match(additionalRouteRows(results)[2].value, /unconfirmed/);
-  assert.match(additionalRouteRows(results)[4].label, /VCI · \$6C8 → \$628 · L48/);
-  assert.deepEqual(results[4].matches, [{ name: 'VCI', reference: '9816746477', variant: 'Q_B78_9' }]);
-  assert.deepEqual(session.commands.filter((command) => !command.startsWith('AT')), Array(5).fill('22F080'));
+  assert.match(additionalRouteRows(results)[1].value, /unconfirmed/);
+  assert.deepEqual(session.commands.filter((command) => !command.startsWith('AT')), Array(3).fill('22F080'));
+  assert.equal(session.commands.at(-1), 'ATTP0');
+  assert.ok(makePsaScan({ vehicle: 'B78', variant: phase2.label, variantId: phase2.id, adapter: 'Test',
+    firmware: '—', total: 1, ecus: [], outcome: 'stopped', time: 0, additionalRoutes: results }));
+});
+
+test('regular B78 scan identifies the touchscreen, VCI and COM2008P on their own routes', async () => {
+  const session = comparisonAdapter(({ command, header }) => {
+    if (command === '190209') return '642 03 59 02 FF';
+    if (command !== '22F080') return;
+    return {
+      '742': additionalIdentityReply('642', '9811015677'),
+      '743': additionalIdentityReply('643', '9813040980'),
+      '6C8': additionalIdentityReply('628', '9816746477', '48'),
+    }[header];
+  });
+  const ecus = phase2.ecus.filter(({ id }) => ['HDC', 'EMF'].includes(id));
+  const results = new Map();
+  await scanPsaEcus(session, { ecus }, catalog.models, (id, result) => results.set(id, result),
+    { project: 'B78', includeFaults: true });
+  const steering = results.get('HDC');
+  assert.equal(steering.modelKeys.length, 2);
+  assert.equal(steering.identity.variant, 'B78_V31');
+  assert.equal(steering.scenarios.find(({ requestId }) => requestId === '6C8').identity.variant, 'Q_B78_9');
+  assert.equal(results.get('EMF').identity.variant, 'B78_V1');
+  assert.deepEqual(session.commands.filter((command) => !command.startsWith('AT')), ['22F080', '22F080', '190209', '22F080']);
   const settingsStart = session.commands.indexOf('ATSH6C8');
   assert.deepEqual(session.commands.slice(settingsStart, settingsStart + 13), [
     'ATSH6C8', 'ATCRA628', 'ATFCSH6C8', 'ATFCSM1', 'ATV1',
     'ATTA48', 'ATCEA48', 'ATFCSD48300000', '22F080', 'ATFCSD300000', 'ATCEA', 'ATTAF1', 'ATV0',
   ]);
   assert.equal(session.commands.at(-1), 'ATTP0');
-  assert.ok(makePsaScan({ vehicle: 'B78', variant: phase2.label, variantId: phase2.id, adapter: 'Test',
-    firmware: '—', total: 1, ecus: [], outcome: 'stopped', time: 0, additionalRoutes: results }));
 });
 
-test('VCI ignores other selectors and skips the read when the adapter rejects extended addressing', async () => {
-  const routes = additionalPsaRoutes(phase2, catalog.models, 'B78').filter(({ extendedAddress }) => extendedAddress);
-  for (const unsupported of [false, true]) {
+test('regular VCI identification requires the correct selector and part reference and handles adapter rejection', async () => {
+  const vci = phase2.ecus.find(({ id }) => id === 'HDC').models.find(({ name }) => name === 'VCI');
+  const ecus = [{ id: 'HDC', models: [vci] }];
+  for (const [prefix, reference, expected] of [['68', '9816746477', 'no-reply'], ['48', '1234567890', 'invalid'],
+    [undefined, '9816746477', 'unsupported']]) {
     const session = comparisonAdapter(({ command }) => {
-      if (unsupported && command === 'ATCEA48') return '?';
-      if (command === '22F080') return additionalIdentityReply('628', '9816746477', '68');
+      if (!prefix && command === 'ATCEA48') return '?';
+      if (command === '22F080') return additionalIdentityReply('628', reference, prefix);
     });
-    const results = [];
-    await scanAdditionalPsaRoutes(session, routes, catalog.models, 'B78', (result) => results.push(result));
-    assert.equal(results[0].state, unsupported ? 'unsupported' : 'no-reply');
-    assert.deepEqual(results[0].matches, []);
-    assert.equal(session.commands.includes('22F080'), !unsupported);
+    let result;
+    await scanPsaEcus(session, { ecus }, catalog.models, (_, value) => { result = value; },
+      { project: 'B78', scanMode: 'compare-sessions' });
+    assert.deepEqual(result.scenarios.map(({ state }) => state), [expected]);
+    assert.deepEqual(result.modelKeys, []);
+    assert.equal(session.commands.includes('22F080'), Boolean(prefix));
     assert.ok(session.commands.includes('ATTAF1'));
     assert.equal(session.commands.at(-1), 'ATTP0');
   }

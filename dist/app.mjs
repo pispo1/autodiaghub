@@ -5,6 +5,7 @@ import { identifierName, modes, readGeneralOBD } from './modes.mjs';
 import { clearSavedReadings, compareScans, deleteReading, historyBackupFile, importHistoryBackup, listReadings, makeReading, rawExchangeFile, saveReading,
   scanBaselines, scanRows, scanSummary, traceSession, trendFor } from './history.mjs';
 import { runCanCommandBatch } from './psa.mjs';
+import { identifiedPsaModelKey } from './psa-decode.mjs';
 import { mountPsaView, renderPsaExplanations } from './psa-view.mjs';
 import { createSessionTrace, readSessionTrace, saveSessionTrace, sessionTraceFile, sessionTraceKey } from './session-trace.mjs';
 import { needsReplayCatalog, recoverReplayReading, replayDestination, replayDetectedRows, replayEntries, replayOperationName,
@@ -866,8 +867,17 @@ function mountRecordedTab(section) {
       scanRows(ecu ? { ecus: [ecu] } : scan));
     const identity = ecu?.identity;
     const rows = [];
+    const matchedModel = identifiedPsaModelKey(identity);
+    if (matchedModel) rows.push({ label: 'ECU model', value: matchedModel.split('/').pop() });
     if (typeof identity?.variant === 'string') rows.push({ label: 'Software variant', value: identity.variant });
-    if (typeof identity?.reference === 'string') rows.push({ label: 'Reported reference', value: identity.reference });
+    else if (matchedModel) rows.push({ label: 'Software variant', value: 'Unresolved' });
+    const matchedReference = identity?.reference ?? identity?.modelMatch?.reference;
+    if (typeof matchedReference === 'string') rows.push({ label: 'Reported reference', value: matchedReference });
+    else if (matchedModel && Array.isArray(identity.references)) {
+      for (const { reference } of identity.references.filter(item => item?.key === matchedModel && typeof item.reference === 'string')) {
+        rows.push({ label: 'Reported reference', value: reference });
+      }
+    }
     renderValues(part('ecu-details'), rows);
   }
 

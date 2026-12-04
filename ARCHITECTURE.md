@@ -48,9 +48,15 @@ B78 connector guidance describes two physical scan passes, IS on pins 6/14 and d
 
 For six B78 Phase 2 models that replied in DiagBox, the catalog stores both the model and node-table CAN IDs. The ECU view exposes their definitions for offline decoding. The regular scan uses entries whose CAN IDs pass the live route check.
 
-An opt-in B78 Phase 2 pass uses the pinned model identification DID `F080` through five candidate socket routes with variable CAN framing. It groups the wipers and rain sensor on the shared CAN pair and matches each complete reply to the B78 reference table. Its findings are recorded separately from regular scan responders and do not grant live ECU controls.
+The B78 Phase 2 regular scan uses the exact model socket addresses for the touchscreen and VCI. The generated definitions mark both as identification-only. Each sends one `F080` probe in the default UDS session with variable CAN framing and requires a B78 part-reference match. The steering-column result retains the COM2008P and VCI identities independently. The opt-in pass probes the shared wiper and rain sensor route and two candidate addresses for the additive pump.
 
-The VCI candidate uses `6C8 → 628` with CAN extended address `48` on outgoing requests and flow-control frames. The adapter temporarily filters for the same selector on replies, which still needs verification on the vehicle. The parser checks the selector before reassembling ISO-TP. Adapter settings are restored after the probe. Raw traces identify which set of additional routes ran so older recordings replay with their original routes. [ELM327 datasheet](https://www.mouser.com/datasheet/2/813/ELM327DS-2489024.pdf#page=49)
+The B78 Phase 2 engine scan groups EDC17C60 with the other CMM definitions that share `6A8 → 688` and identification DID `F0FE`. The catalog links the exact EDC17C60 definition from AEE2004.ev, and model-specific reads require a B78 reference match.
+
+The scan UI selects a model when every matching reference points to that definition. It shows the software variant as unresolved when the part reference matches multiple variants of the selected model. Saved trace replay applies the same model selection to the stored matches.
+
+The regular B78 Phase 2 scan can identify CIROCCO from equipment reference `9813590280` in the existing `F080` reply on the instrument cluster socket route. It applies the equipment match only when the model also returned its software identification and the scan has no catalog software-variant match.
+
+The VCI probe uses `6C8 → 628` with CAN extended address `48` on outgoing requests and flow-control frames. The adapter temporarily filters for the same selector on replies. A live B78 Phase 2 capture confirmed `48` on every frame of the VCI reply. The parser checks the selector before reassembling ISO-TP. Adapter settings are restored after the probe. The trace records the route revision so older raw recordings replay both passes in their original order. [ELM327 datasheet](https://www.mouser.com/datasheet/2/813/ELM327DS-2489024.pdf#page=49)
 
 The scanner in `dist/psa.mjs` uses 11-bit CAN at 500 kbit/s. It checks the response address, reassembles ISO-TP frames, verifies the service and identifier in the reply, and deduplicates identical probes. BLE and serial supply the same command session. During offline replay, the decoder follows recorded session exchanges or reads directly from older traces that contain only the read request and reply. [ELM327 datasheet](https://www.mouser.com/datasheet/2/813/ELM327DS-2489024.pdf)
 

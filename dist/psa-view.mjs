@@ -2,7 +2,7 @@ import { additionalRouteRows, listReadings, makePsaReading, makePsaScan, rawExch
   scanStateLabels, scanSummary, traceSession } from './history.mjs';
 import { additionalPsaRoutes, availablePsaParameters, clearPsaDtcs, ecuIdentificationIds, formatHex,
   readPsaDtcs, readPsaParameters, scanAdditionalPsaRoutes, scanPsaEcus, psaConnectionLabel } from './psa.mjs';
-import { correlatePsaIdentity, decodePsaReply, definitionPath } from './psa-decode.mjs';
+import { correlatePsaIdentity, decodePsaReply, definitionPath, identifiedPsaModelKey } from './psa-decode.mjs';
 
 const selectionKey = 'autodiaghub:psa-selection:v1';
 const searchText = (value) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -176,7 +176,8 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   }
 
   function currentIdentity() {
-    return results.get(ecuPicker.value)?.identity;
+    const result = results.get(ecuPicker.value);
+    return result?.scenarios?.find(({ identity }) => identity?.key === modelPicker.value)?.identity ?? result?.identity;
   }
 
   function verifiedVariant() {
@@ -193,8 +194,10 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   }
 
   function canRead() {
+    const model = currentModel();
     return verifiedEcus.has(ecuPicker.value) && results.get(ecuPicker.value)?.modelKeys.includes(modelPicker.value) &&
-      currentEcu()?.models.some(({ key }) => key === modelPicker.value);
+      currentEcu()?.models.some(({ key }) => key === modelPicker.value) && !model?.identificationOnly &&
+      (!model?.requiresIdentification || Boolean(verifiedVariant()));
   }
 
   function update(isConnected, isBusy) {
@@ -435,8 +438,9 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     const model = currentModel();
     const link = currentModelLink();
     const result = results.get(ecu?.id);
-    const identity = result?.identity;
-    const matchesSelection = identity?.confidence === 'high' && identity.key === modelPicker.value;
+    const identity = currentIdentity();
+    const matchedModel = identifiedPsaModelKey(identity);
+    const matchesSelection = matchedModel === modelPicker.value;
     const rows = [];
     if (ecu) rows.push({ label: 'Technical name', value: ecu.id });
     if (model && link) rows.push(
@@ -446,6 +450,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
         value: '$' + model.requestId + ' → $' + model.responseId },
     );
     if (model?.kwpSession) rows.push({ label: 'KWP session', value: model.kwpSession });
+    if (model?.extendedAddress) rows.push({ label: 'CAN extended address', value: '$' + model.extendedAddress });
     const profile = result?.connectionProfiles?.[modelPicker.value];
     if (profile) rows.push({ label: 'Successful connection', value: psaConnectionLabel(profile) });
     for (const attempt of result?.scenarios || []) {
@@ -456,17 +461,21 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
           attempt.error].filter(Boolean).join(' · '),
       });
     }
-    if (matchesSelection) rows.push(
+    if (matchesSelection && identity?.confidence === 'high') rows.push(
       { label: 'Identification confidence', value: 'High · reference matched the selected vehicle profile' },
       { label: 'Software variant', value: identity.variant },
       { label: 'Variant identification reference', value: identity.reference + ' · $' + identity.request },
     );
     else if (result?.state === 'detected') {
-      const description = identity?.confidence === 'ambiguous' ? 'Ambiguous · several catalog matches' :
-        matchesSelection === false && identity?.confidence === 'high' ? 'A different model matched the scan reference' :
+      const description = matchesSelection ? 'Model confirmed · software variant unresolved' :
+        matchedModel ? 'A different model matched the scan reference' :
+        identity?.confidence === 'ambiguous' ? 'Ambiguous · several models match the scan reference' :
         identity?.confidence === 'unmatched' ? 'Unconfirmed · reference absent from the selected vehicle profile' :
         'Unconfirmed · the ECU responded';
       rows.push({ label: 'Identification confidence', value: description });
+      if (matchesSelection && identity?.modelMatch) rows.push({
+        label: 'Matched equipment reference', value: identity.modelMatch.reference + ' · $' + identity.modelMatch.request,
+      });
       for (const { key, reference, request } of identity?.references || []) {
         if (key === modelPicker.value) rows.push({ label: 'Reported reference', value: reference + ' · $' + request });
       }
@@ -481,7 +490,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     }
     if (link?.nodeRequestId) rows.push(
       { label: 'Node table CAN IDs', value: '$' + link.nodeRequestId + ' → $' + link.nodeResponseId },
-      { label: 'Availability', value: 'Offline definition · CAN addresses conflict' },
+      { label: 'Availability', value: model?.identificationOnly ? 'Scan identification only' : 'Offline definition · CAN addresses conflict' },
     );
     renderValues(element('psa-identification'), rows);
     renderValues(element('psa-references'), referenceRows.get(modelPicker.value));
@@ -520,10 +529,13 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     const eligible = [...liveModels, ...(ecu.referenceModels || [])];
     modelPicker.add(new Option('Choose an ECU definition', ''));
     for (const model of eligible) {
-      const label = model.nodeRequestId ? 'Offline definition' : catalog.models[model.key].protocol;
+      const definition = catalog.models[model.key];
+      const label = definition.identificationOnly ? 'Scan identification only' :
+        model.nodeRequestId ? 'Offline definition' : definition.protocol;
       modelPicker.add(new Option(model.name + ' · ' + label, model.key));
     }
-    if (result?.identity?.key) modelPicker.value = result.identity.key;
+    const matchedModel = identifiedPsaModelKey(result?.identity);
+    if (eligible.some(({ key }) => key === matchedModel)) modelPicker.value = matchedModel;
     else if (eligible.length === 1) modelPicker.value = eligible[0].key;
     else if (eligible.some(({ key }) => key === selection)) modelPicker.value = selection;
     element('psa-model-field').hidden = eligible.length < 2;
@@ -570,9 +582,14 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
       button.type = 'button';
       button.dataset.ecu = id;
       button.disabled = busy;
-      const identity = result.identity;
-      const model = ecu.models.find(({ key }) => key === identity?.key);
-      button.textContent = model ? ecu.name + ' · ' + model.name + ' · ' + identity.variant : ecu.name;
+      const identities = new Map();
+      for (const identity of [result.identity, ...(result.scenarios || []).map(attempt => attempt.identity)]) {
+        const key = identifiedPsaModelKey(identity);
+        if (key) identities.set(key, identity.variant);
+      }
+      const matchedModels = ecu.models.flatMap(({ key, name }) =>
+        identities.has(key) ? [[name, identities.get(key)].filter(Boolean).join(' · ')] : []);
+      button.textContent = [ecu.name, ...matchedModels].join(' · ');
       item.append(button);
       responderList.append(item);
     }
@@ -1010,10 +1027,8 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     const context = { vehicle: vehiclePicker.value, variant: variantPicker.value };
     if (!includeEcu) {
       context.scanMode = selectedScanMode();
-      if (checkAdditionalRoutes.checked) {
-        context.checkAdditionalRoutes = true;
-        context.additionalRouteVersion = 2;
-      }
+      context.scanRouteVersion = 3;
+      if (checkAdditionalRoutes.checked) context.checkAdditionalRoutes = true;
     }
     if (includeEcu && ecuPicker.value) context.ecu = ecuPicker.value;
     if (includeEcu && modelPicker.value) context.model = modelPicker.value;

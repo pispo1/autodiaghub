@@ -154,8 +154,38 @@ export function correlatePsaIdentity(links, models, replies, project) {
     }
   }
   if (matches.length === 1) return { confidence: 'high', ...matches[0] };
+  if (!matches.length) {
+    const equipmentMatches = links.flatMap(({ key, equipmentReference }) => {
+      if (!equipmentReference || !references.some(reference => reference.key === key)) return [];
+      const { protocol, requestId, responseId, parameters } = models[key];
+      const parameter = parameters.find(({ id }) => id === 'F080');
+      const field = parameter?.fields.find(({ key }) => key === 'EQUIPMENT_PART_NUMBER');
+      if (!field) return [];
+      const reply = replies.find(({ request, data, modelKeys }) => {
+        if (request !== '22F080' || data.length < (parameter.length ?? 0)) return false;
+        if (!modelKeys?.some(candidate => {
+          const route = models[candidate];
+          return route?.protocol === protocol && route.requestId === requestId && route.responseId === responseId;
+        })) return false;
+        const part = extract(field, data)?.data;
+        return part && Array.from(part, hex).join('') === equipmentReference;
+      });
+      return reply ? [{ key, reference: equipmentReference, request: reply.request }] : [];
+    });
+    if (equipmentMatches.length === 1) {
+      return { confidence: 'model', modelMatch: equipmentMatches[0], references, matches };
+    }
+  }
   return { confidence: matches.length ? 'ambiguous' : references.length ? 'unmatched' : 'responding',
     references, matches };
+}
+
+export function identifiedPsaModelKey(identity) {
+  if (typeof identity?.key === 'string') return identity.key;
+  if (typeof identity?.modelMatch?.key === 'string') return identity.modelMatch.key;
+  if (!Array.isArray(identity?.matches) || !identity.matches.length) return undefined;
+  const key = identity.matches[0]?.key;
+  return typeof key === 'string' && identity.matches.every(match => match?.key === key) ? key : undefined;
 }
 
 export function decodePsaReply(model, requestText, responseText, variant) {

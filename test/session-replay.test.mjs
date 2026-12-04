@@ -9,6 +9,12 @@ import { recoverReplayReading, replayEntries, replayOperationName, replayPreview
 const startedAt = '2026-01-01T10:00:00.000Z';
 const catalog = JSON.parse(readFileSync(new URL('../dist/psa/catalog.json', import.meta.url)));
 const b78 = catalog.vehicles.find(({ code }) => code === 'B78').variants.find(({ id }) => id === 'phase2');
+const legacyB78 = { ...b78, ecus: b78.ecus.map(ecu => ({
+  ...ecu, models: ecu.models.filter(({ key }) => !catalog.models[key].scanRouteVersion),
+})) };
+const v39B78 = { ...b78, ecus: b78.ecus.map(ecu => ({
+  ...ecu, models: ecu.models.filter(({ name }) => name !== 'EDC17C60'),
+})) };
 const becb = b78.ecus.find(({ id }) => id === 'BECB');
 const key = becb.models[0].key;
 
@@ -57,13 +63,13 @@ test('recovers documented PSA parameters and completed scan probes from legacy t
   // The legacy scan parser requires the recorded probes to match the selected profile in order.
   assert.equal(await recoverReplayReading(scan.entry, catalog, 'Test adapter'), null);
   const fullScan = fixture('Scanning ECUs', replies, context);
-  await scanPsaEcus(fullScan.session, b78, catalog.models, () => {}, { project: 'B78', scanMode: 'legacy' });
+  await scanPsaEcus(fullScan.session, legacyB78, catalog.models, () => {}, { project: 'B78', scanMode: 'legacy' });
   const recoveredScan = await recoverReplayReading(fullScan.entry, catalog, 'Test adapter');
   assert.equal(recoveredScan.outcome, 'complete');
   assert.equal(recoveredScan.ecus.find(({ id }) => id === 'BECB').identity.variant, 'B78_V4');
   const legacy = { ...fullScan.entry, name: 'Scanning ECUs · 0 of 32 checked · 0 responded · 0 identified' };
   assert.equal(replayOperationName(legacy), 'ECU scan');
-  const total = b78.ecus.filter(({ models }) => models.length).length;
+  const total = legacyB78.ecus.filter(({ models }) => models.length).length;
   assert.match(replayPreview(await recoverReplayReading(legacy, catalog, 'Test adapter'))[0].value,
     new RegExp('^' + total + ' of ' + total + ' checked'));
   const end = legacy.exchanges.findIndex(({ request }) => request === '1081') + 1;
@@ -95,18 +101,22 @@ test('preserves operation boundaries, raw errors, and snapshots stored by newer 
 });
 
 test('recovers the opt-in route checks from raw trace exchanges', async () => {
-  for (const additionalRouteVersion of [undefined, 2]) {
-    const options = { vehicle: 'B78', variant: 'phase2', scanMode: 'variable', checkAdditionalRoutes: true,
-      additionalRouteVersion };
+  for (const [context, profile, extraVersion, expected] of [
+    [{}, legacyB78, 1, ['743', '730', '731', '6C1']],
+    [{ additionalRouteVersion: 2 }, legacyB78, 2, ['743', '730', '731', '6C1', '6C8']],
+    [{ scanRouteVersion: 2 }, v39B78, 0, ['730', '731', '6C1']],
+    [{ scanRouteVersion: 3 }, b78, 0, ['730', '731', '6C1']],
+  ]) {
+    const options = { vehicle: 'B78', variant: 'phase2', scanMode: 'variable', checkAdditionalRoutes: true, ...context };
     const { session, entry } = fixture('Scanning ECUs', {}, options);
-    await scanPsaEcus(session, b78, catalog.models, () => {}, { project: 'B78' });
-    const routes = additionalPsaRoutes(b78, catalog.models, 'B78')
-      .filter(({ extendedAddress }) => !extendedAddress || additionalRouteVersion === 2);
+    await scanPsaEcus(session, profile, catalog.models, () => {}, { project: 'B78' });
+    const routes = additionalPsaRoutes(b78, catalog.models, 'B78', extraVersion);
     await scanAdditionalPsaRoutes(session, routes, catalog.models, 'B78', () => {});
     const reading = await recoverReplayReading(entry, catalog, 'Test adapter');
     assert.equal(reading.outcome, 'complete');
-    assert.deepEqual(reading.additionalRoutes.map(({ requestId, extendedAddress, state }) => [requestId, extendedAddress, state]),
-      routes.map(({ requestId, extendedAddress }) => [requestId, extendedAddress, 'no-reply']));
+    assert.equal(reading.total, extraVersion ? 32 : 33);
+    assert.deepEqual(reading.additionalRoutes.map(({ requestId, state }) => [requestId, state]),
+      expected.map(requestId => [requestId, 'no-reply']));
   }
 });
 

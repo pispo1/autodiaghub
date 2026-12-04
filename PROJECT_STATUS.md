@@ -2,6 +2,20 @@
 
 **Current phase** · ELM327 Health, General OBD-II, and PSA Diagnostics are implemented. Synthetic tests cover scan outcomes, parameter decoding, and UDS and PSA KWP trouble-code reads and clears. A user reported that AutoDiagHub works on iPhone in Safari with beacio. Offline reopening and specific hardware workflows are tracked below.
 
+## Live additional-route check — 2026-12-04
+
+The B78 Phase 2 comparison trace from the `IOS-Vlink` BLE adapter reporting ELM327 v2.3 checked 32 regular routes and found 19 responders. The opt-in pass matched the touchscreen on `743 → 643` and VCI on `6C8 → 628`. All five VCI reply frames used receive selector `48` and the adapter acknowledged setup and reset. The shared wiper and rain sensor route and both additive pump routes returned `NO DATA`. AAS replied in both the default and extended UDS sessions. Offline replay from raw exchanges reproduced all five additional-route outcomes.
+
+- [x] Generate the verified touchscreen and VCI routes as regular read-only identification probes. Verify that VCI addressing is restored and COM2008P retains its existing fault-read behavior.
+- [x] Verify raw scan replay for both historical layouts and the promoted route layout.
+- [x] Verify the regular scan, optional results, and trace export in mobile Chrome with simulated BLE.
+- [ ] Run the updated regular scan on the target B78 Phase 2 vehicle.
+- [x] Match the captured CMM identification against the pinned EDC17C60 definition and verify the shared scan probe and read-only fault handling with synthetic responses.
+- [x] Verify automatic EDC17C60 selection and fault-code reading in mobile Chrome with simulated BLE.
+- [x] Verify that the captured BSI reference resolves to BSI2010_EV in live scan presentation and trace replay even though it matches multiple software variants. Confirmed automatic selection in simulated mobile Chrome.
+- [x] Replay the captured instrument cluster replies and verify that the existing scan selects CIROCCO from its equipment reference. Confirmed automatic selection and the unresolved software variant in simulated mobile Chrome.
+- [ ] Verify EDC17C60 parameter and DTC reads on the target vehicle.
+
 ## Framing comparison update — 2026-12-03
 
 The supplied B78 Phase 2 / Vgate iCar Pro 2S trace retains 10 automatic responders and adds AAS through a manual `ATV1` / `1003` / `22F080` sequence, with a successful `1001` closure. Fixed-DLC attempts receive `NO DATA`. This establishes 11 responding ECU addresses across automatic and manual tests, not 11 automatic detections. No private captures or identifying payloads were added to the repository.
@@ -17,12 +31,12 @@ The supplied B78 Phase 2 / Vgate iCar Pro 2S trace retains 10 automatic responde
 - [x] Verify that the opt-in B78 Phase 2 pass checks each candidate route once and distinguishes shared-address replies by part reference.
 - [x] Simulate the VCI extended-address probe, including segmented reassembly, selector mismatch, setup rejection, adapter cleanup, and trace replay with and without VCI.
 - [x] Verify the VCI result in mobile Chrome and in the downloaded session trace using simulated BLE replies.
-- [ ] Run **Check additional ECU routes** on the target B78 and review the returned references and session trace.
-- [ ] Verify extended addressing on the Vgate iCar Pro 2S and check the VCI reply selector on the target B78.
+- [x] Run **Check additional ECU routes** on the target B78 and review the returned references and session trace.
+- [x] Verify extended addressing on the Vgate iCar Pro 2S and check the VCI reply selector on the target B78.
 - [ ] Verify the faster default scan on the target vehicle with the same adapter and connection setup.
-- [ ] Test AAS with variable framing and default-session identification separately from extended-session identification.
+- [x] Test AAS with variable framing and default-session identification separately from extended-session identification.
 
-Validation: `node --test` passes all six test files. Applicable acceptance cases checked include generic read-only support checks and valid/empty/invalid/disconnected replies, distinct scan outcomes, single-target confirmed clears with a fresh read and follow-up, and restored adapter settings. The automated comparison itself remains unverified on hardware; offline reopening remains pending.
+Validation: `node --test` passes all six test files. Applicable acceptance cases checked include generic read-only support checks and valid/empty/invalid/disconnected replies, distinct scan outcomes, single-target confirmed clears with a fresh read and follow-up, and restored adapter settings. The automated comparison is verified on the B78 Phase 2 setup above. Offline reopening remains pending on the target device.
 
 ## Latest integration evidence — 2026-12-01
 

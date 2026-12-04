@@ -4,7 +4,16 @@ require 'yaml'
 
 # These B78 Phase 2 modules responded in the DiagBox report. The report
 # contains identification payloads, and their socket CAN IDs remain unverified.
-B78_PHASE2_REFERENCE_MODELS = %w[VCI EMF_DGT_LVDS_BD CDPL_UDS_HELLA PADDGO_INERGY MOTED_UDS MOTEV_UDS].freeze
+B78_PHASE2_REFERENCE_MODELS = %w[CDPL_UDS_HELLA PADDGO_INERGY MOTED_UDS MOTEV_UDS].freeze
+# Exact model routes confirmed on B78 Phase 2. VCI's selector was corroborated on the wire.
+B78_PHASE2_IDENTIFICATION_ROUTES = {
+  'EMF_DGT_LVDS_BD' => { requestId: '743', responseId: '643' },
+  'VCI' => { requestId: '6C8', responseId: '628', extendedAddress: '48' },
+}.freeze
+# The B78-specific EDC17C60 references live in the AEE2004 model record.
+B78_PHASE2_EDC17C60 = 'diag/AEE2004.ev/CMM/EDC17C60'.freeze
+# Hardware reference independently documented for a B78 CIROCCO. See DECISIONS.md.
+B78_PHASE2_CIROCCO_REFERENCE = '9813590280'.freeze
 
 root, revision = ARGV
 abort 'Usage: ruby scripts/build-psa-catalog.rb PSA_RE_CHECKOUT COMMIT_SHA' unless
@@ -187,12 +196,19 @@ def build_variant(root, architectures, models, version, id, label, scan_enabled)
     model_names.each do |name|
       next unless scan_enabled && addresses.all? { |address| address.is_a?(Integer) && address.between?(0x100, 0x7ff) }
 
-      path = resolve_model(root, chain, node, name)
+      verified_edc = id == 'phase2' && architecture == 'AEE2010.ev' && node == 'CMM' && name == 'EDC17C60'
+      path = verified_edc ? B78_PHASE2_EDC17C60 : resolve_model(root, chain, node, name)
       next unless path
 
       directory = File.join(root, path)
       model = model_for(directory, path, addresses)
       if model
+        if verified_edc
+          next unless model[:protocol] == 'UDS' && model[:identification][:request] == '22F0FE' &&
+                      model[:variants].values.any? { |variant| Array(variant['cars']).include?('B78') }
+
+          model = model.merge(scanRouteVersion: 3, requiresIdentification: true, clearDtcs: false)
+        end
         if model[:protocol] == 'KWP-PSA2000'
           session = networks == ['HS'] ? 'IS' : 'HAB'
           previous = models.dig(path, :kwpSession)
@@ -201,14 +217,28 @@ def build_variant(root, architectures, models, version, id, label, scan_enabled)
           model[:kwpSession] = session
         end
         models[path] = model
-        routes << { name: name, key: path }
-      elsif id == 'phase2' && architecture == 'AEE2010.ev' && B78_PHASE2_REFERENCE_MODELS.include?(name)
+        link = { name: name, key: path }
+        if id == 'phase2' && architecture == 'AEE2010.ev' && node == 'CMB' && name == 'CIROCCO'
+          link[:equipmentReference] = B78_PHASE2_CIROCCO_REFERENCE
+        end
+        routes << link
+      elsif id == 'phase2' && architecture == 'AEE2010.ev' &&
+            (B78_PHASE2_IDENTIFICATION_ROUTES.key?(name) || B78_PHASE2_REFERENCE_MODELS.include?(name))
         reference = model_for(directory, path, nil)
         next unless reference
 
-        models[path] ||= reference
-        references << { name: name, key: path, nodeRequestId: format('%03X', addresses[0]),
-                        nodeResponseId: format('%03X', addresses[1]) }
+        link = { name: name, key: path, nodeRequestId: format('%03X', addresses[0]),
+                 nodeResponseId: format('%03X', addresses[1]) }
+        verified = B78_PHASE2_IDENTIFICATION_ROUTES[name]
+        if verified
+          next unless reference.values_at(:requestId, :responseId) == verified.values_at(:requestId, :responseId)
+
+          models[path] = reference.merge(verified).merge(scanRouteVersion: 2, identificationOnly: true, readDtcs: false, clearDtcs: false)
+          routes << link
+        else
+          models[path] ||= reference
+          references << link
+        end
       end
     end
     {

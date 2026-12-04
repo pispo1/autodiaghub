@@ -102,19 +102,23 @@ async function recoverPsa(recorded, entry, catalog, time, adapter) {
   if (entry.name.startsWith('Scanning ECUs')) {
     const ecus = [];
     const project = car.source.split('/').pop().replace(/\.yml$/, '');
+    const scanRouteVersion = entry.context.scanRouteVersion ?? 1;
+    const scanProfile = { ...profile, ecus: profile.ecus.map(ecu => ({
+      ...ecu, models: ecu.models.filter(({ key }) => (catalog.models[key].scanRouteVersion ?? 1) <= scanRouteVersion),
+    })) };
+    const recordedExtraVersion = scanRouteVersion >= 2 ? 0 : (entry.context.additionalRouteVersion === 2 ? 2 : 1);
     const routes = entry.context.checkAdditionalRoutes === true
-      ? additionalPsaRoutes(profile, catalog.models, project)
-        .filter(({ extendedAddress }) => !extendedAddress || entry.context.additionalRouteVersion === 2)
+      ? additionalPsaRoutes(profile, catalog.models, project, recordedExtraVersion)
       : [];
     const additionalRoutes = [];
-    const total = profile.ecus.filter(({ models }) => models.length).length;
+    const total = scanProfile.ecus.filter(({ models }) => models.length).length;
     const includeFaults = entry.exchanges.some(({ request }) => request === '190209' || request === '17FF00');
     const recordedMode = entry.context.scanMode;
     const scanMode = ['variable', 'compare-sessions', 'quick', 'compare', 'legacy'].includes(recordedMode) ? recordedMode :
       entry.exchanges.some(({ request }) => /^ATV[01]$/.test(request)) ? 'compare' : 'legacy';
     let interrupted = Boolean(entry.error);
     try {
-      await scanPsaEcus(recorded, profile, catalog.models, (id, result) => {
+      await scanPsaEcus(recorded, scanProfile, catalog.models, (id, result) => {
         ecus.push({ id, name: profile.ecus.find((item) => item.id === id).name, ...result });
       }, { project, includeFaults, scanMode,
         shouldStop: () => recorded.peek() === 'ATD' });
