@@ -104,9 +104,12 @@ async function recoverPsa(recorded, entry, catalog, time, adapter) {
     const project = car.source.split('/').pop().replace(/\.yml$/, '');
     const scanRouteVersion = entry.context.scanRouteVersion ?? 1;
     const scanProfile = { ...profile, ecus: profile.ecus.map(ecu => ({
-      ...ecu, models: ecu.models.filter(({ key }) => (catalog.models[key].scanRouteVersion ?? 1) <= scanRouteVersion),
+      ...ecu, models: ecu.models.filter(link =>
+        (link.scanRouteVersion ?? catalog.models[link.key].scanRouteVersion ?? 1) <= scanRouteVersion)
+        .map(link => scanRouteVersion >= 4 ? link : { ...link, extendedScanAddress: undefined }),
     })) };
-    const recordedExtraVersion = scanRouteVersion >= 2 ? 0 : (entry.context.additionalRouteVersion === 2 ? 2 : 1);
+    const recordedExtraVersion = scanRouteVersion >= 4 ? undefined :
+      scanRouteVersion >= 2 ? 0 : (entry.context.additionalRouteVersion === 2 ? 2 : 1);
     const routes = entry.context.checkAdditionalRoutes === true
       ? additionalPsaRoutes(profile, catalog.models, project, recordedExtraVersion)
       : [];

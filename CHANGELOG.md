@@ -4,6 +4,7 @@
 
 ### Added
 
+- Added GPC extended-address identification for both wipers, the rain/light sensor, the additive pump, the hands-free tailgate sensor, and BPGA to the regular B78 Phase 2 scan.
 - Automatically select the B78 Phase 2 CIROCCO instrument cluster when its documented equipment reference matches the scan reply.
 - Automatically select the matched ECU model when a part reference identifies one model with multiple possible software variants, including BSI2010_EV on B78.
 - Added automatic Bosch EDC17C60 identification and read-only diagnostics for B78 Phase 2.
@@ -61,9 +62,10 @@
 
 ### Fixed
 
+- Corrected B78 connector guidance to use CAN-DIAG on pins 3/8 for PSA scans.
 - Show the count and names of detected ECUs when a recorded scan is selected. Older incomplete traces show any completed probes that can be recovered.
 - Removed the initial ECU scan progress from replay labels. Replayed scan results show the recorded totals.
 - Made **Browse in diagnostic tabs** visible before opening a trace.
 - Open documented HAB or IS sessions before PSA KWP scans, identification, parameter reads, DTC reads, and confirmed clears. Recognize positive session replies when identification is unsupported, maintain sessions between requests, and close them afterward.
-- Explain separate B78 scans on IS pins 6/14 and diagnostic HAB pins 3/8 with single-channel adapters, and label session replies separately from identification.
+- Label session replies separately from identification.
 - Automatically select the Vgate iCar Pro 2S BLE command and response characteristics when its service exposes extra channels.

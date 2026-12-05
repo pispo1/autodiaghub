@@ -9,10 +9,14 @@ import { recoverReplayReading, replayEntries, replayOperationName, replayPreview
 const startedAt = '2026-01-01T10:00:00.000Z';
 const catalog = JSON.parse(readFileSync(new URL('../dist/psa/catalog.json', import.meta.url)));
 const b78 = catalog.vehicles.find(({ code }) => code === 'B78').variants.find(({ id }) => id === 'phase2');
-const legacyB78 = { ...b78, ecus: b78.ecus.map(ecu => ({
+const beforeGpc = { ...b78, ecus: b78.ecus.map(ecu => ({
+  ...ecu, models: ecu.models.filter(({ scanRouteVersion }) => !scanRouteVersion)
+    .map(({ extendedScanAddress, ...link }) => link),
+})) };
+const legacyB78 = { ...beforeGpc, ecus: beforeGpc.ecus.map(ecu => ({
   ...ecu, models: ecu.models.filter(({ key }) => !catalog.models[key].scanRouteVersion),
 })) };
-const v39B78 = { ...b78, ecus: b78.ecus.map(ecu => ({
+const v39B78 = { ...beforeGpc, ecus: beforeGpc.ecus.map(ecu => ({
   ...ecu, models: ecu.models.filter(({ name }) => name !== 'EDC17C60'),
 })) };
 const becb = b78.ecus.find(({ id }) => id === 'BECB');
@@ -105,7 +109,8 @@ test('recovers the opt-in route checks from raw trace exchanges', async () => {
     [{}, legacyB78, 1, ['743', '730', '731', '6C1']],
     [{ additionalRouteVersion: 2 }, legacyB78, 2, ['743', '730', '731', '6C1', '6C8']],
     [{ scanRouteVersion: 2 }, v39B78, 0, ['730', '731', '6C1']],
-    [{ scanRouteVersion: 3 }, b78, 0, ['730', '731', '6C1']],
+    [{ scanRouteVersion: 3 }, beforeGpc, 0, ['730', '731', '6C1']],
+    [{ scanRouteVersion: 4 }, b78, undefined, ['6C1']],
   ]) {
     const options = { vehicle: 'B78', variant: 'phase2', scanMode: 'variable', checkAdditionalRoutes: true, ...context };
     const { session, entry } = fixture('Scanning ECUs', {}, options);
@@ -114,7 +119,7 @@ test('recovers the opt-in route checks from raw trace exchanges', async () => {
     await scanAdditionalPsaRoutes(session, routes, catalog.models, 'B78', () => {});
     const reading = await recoverReplayReading(entry, catalog, 'Test adapter');
     assert.equal(reading.outcome, 'complete');
-    assert.equal(reading.total, extraVersion ? 32 : 33);
+    assert.equal(reading.total, profile.ecus.filter(({ models }) => models.length).length);
     assert.deepEqual(reading.additionalRoutes.map(({ requestId, state }) => [requestId, state]),
       expected.map(requestId => [requestId, 'no-reply']));
   }

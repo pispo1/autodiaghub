@@ -1,6 +1,6 @@
 import { decodeDtc, OBDReplyError, prepareOBD, replyLines, vehicleReplyLines } from './obd.mjs';
 
-import { correlatePsaIdentity, definitionPath, inspectPsaParameter, parameterRows } from './psa-decode.mjs';
+import { correlatePsaIdentity, definitionPath, identifiedPsaModelKey, inspectPsaParameter, parameterRows } from './psa-decode.mjs';
 export { decodePsaParameter, formatHex } from './psa-decode.mjs';
 
 const canId = /^[1-7][0-9A-F]{2}$/;
@@ -191,6 +191,12 @@ const kwpSessions = {
   IS: { open: '81', close: '82' },
 };
 export const recordedPsaCommand = Symbol('recorded PSA command');
+export const psaScanRouteVersion = 4;
+
+export function psaModelForRoute(model, link) {
+  if (!link?.extendedScanAddress) return model;
+  return { ...model, extendedAddress: link.extendedScanAddress, identificationOnly: true, readDtcs: false, clearDtcs: false };
+}
 
 function supportsExtendedSession(model) {
   return model.protocol === 'UDS' && model.services?.includes('10') &&
@@ -213,7 +219,8 @@ export function psaScanScenarios(model) {
 
 export function psaConnectionLabel(profile) {
   return (profile.framing === 'variable' ? 'Variable DLC' : 'Fixed DLC') + ' · ' +
-    (profile.session === 'default' ? 'Default session' : '$' + profile.session);
+    (profile.session === 'default' ? 'Default session' : '$' + profile.session) +
+    (profile.extendedAddress ? ' · L' + profile.extendedAddress : '');
 }
 
 async function withTarget(session, model, operation, profile = model.connectionProfile) {
@@ -365,8 +372,9 @@ export async function scanPsaEcus(session, variant, models, onResult, {
       if (shouldStop()) break;
       if (!ecu.models.length) continue;
       const probes = new Map();
+      const definitions = Object.fromEntries(ecu.models.map(link => [link.key, psaModelForRoute(models[link.key], link)]));
       for (const { key } of ecu.models) {
-        const model = models[key];
+        const model = definitions[key];
         const signature = JSON.stringify([model.protocol, model.kwpSession, model.requestId,
           model.responseId, model.probe, model.extendedAddress, model.identificationOnly, psaScanScenarios(model)]);
         if (!probes.has(signature)) probes.set(signature, { model, keys: [] });
@@ -427,7 +435,7 @@ export async function scanPsaEcus(session, variant, models, onResult, {
                 const reply = { request: model.probe, data: response.data, modelKeys: keys };
                 if (model.identificationOnly) {
                   const identity = correlatePsaIdentity(ecu.models, models, [reply], project);
-                  if (identity.confidence !== 'high') {
+                  if (identifiedPsaModelKey(identity) === undefined) {
                     attempt.replies.push(reply);
                     attempt.state = 'invalid';
                     attempt.error = 'The reply did not match a documented part reference for this vehicle.';
@@ -471,17 +479,17 @@ export async function scanPsaEcus(session, variant, models, onResult, {
           modelKeys: [...matched], replies, rejected, scenarios, connectionProfiles,
         };
         if (matched.size) {
-          const primary = ecu.models.filter(({ key }) => !models[key].identificationOnly);
+          const primary = ecu.models.filter(({ key }) => !definitions[key].identificationOnly);
           const links = primary.some(({ key }) => matched.has(key)) ? primary : ecu.models;
           result.identity = correlatePsaIdentity(links, models, replies, project);
         }
         return result;
       }
       const result = buildResult();
-      const liveKeys = result.modelKeys.filter(key => !models[key].identificationOnly);
+      const liveKeys = result.modelKeys.filter(key => !definitions[key].identificationOnly);
       const confirmedKey = liveKeys.includes(result.identity?.key) ? result.identity.key : undefined;
       const key = confirmedKey ?? liveKeys[0];
-      const model = models[key];
+      const model = definitions[key];
       if (includeFaults && (confirmedKey || (liveKeys.length === 1 && !model.requiresIdentification)) &&
           model?.readDtcs && !shouldStop()) {
         try {
@@ -500,20 +508,20 @@ export async function scanPsaEcus(session, variant, models, onResult, {
 // Exact B78 Phase 2 models from the DiagBox comparison. Each route is a read-only candidate.
 const additionalB78Routes = [
   { names: ['EMF_DGT_LVDS_BD'], requestId: '743', responseId: '643', legacyVersion: 1 },
-  { names: ['MOTED_UDS', 'MOTEV_UDS', 'CDPL_UDS_HELLA'], requestId: '730', responseId: '710' },
-  { names: ['PADDGO_INERGY'], requestId: '731', responseId: '711' },
+  { names: ['MOTED_UDS', 'MOTEV_UDS', 'CDPL_UDS_HELLA'], requestId: '730', responseId: '710', legacyVersion: 0 },
+  { names: ['PADDGO_INERGY'], requestId: '731', responseId: '711', legacyVersion: 0 },
   // Alternate CAN route published for PADDGO_INERGY in arduino-psa-diag/ECU_LIST.md.
   { names: ['PADDGO_INERGY'], requestId: '6C1', responseId: '601', catalogRequestId: '731', catalogResponseId: '711' },
   { names: ['VCI'], requestId: '6C8', responseId: '628', extendedAddress: '48', legacyVersion: 2 },
 ];
 
-export function additionalPsaRoutes(variant, models, project, recordedVersion = 0) {
+export function additionalPsaRoutes(variant, models, project, recordedVersion) {
   if (project !== 'B78' || variant?.id !== 'phase2' || variant.architecture !== 'AEE2010.ev') return [];
   const links = variant.ecus.flatMap(({ models: live, referenceModels = [] }) =>
-    [...referenceModels, ...live.filter(({ key }) => models[key].identificationOnly)]);
+    [...referenceModels, ...live.filter(link => link.extendedScanAddress || models[link.key].identificationOnly)]);
   return additionalB78Routes.flatMap(({ names, requestId, responseId, extendedAddress, legacyVersion,
     catalogRequestId = requestId, catalogResponseId = responseId }) => {
-    if (legacyVersion && recordedVersion < legacyVersion) return [];
+    if (legacyVersion !== undefined && !(recordedVersion >= legacyVersion)) return [];
     const candidates = links.filter(({ name, key }) => {
       const model = models[key];
       return names.includes(name) && model?.protocol === 'UDS' && model.probe === '22F080' &&

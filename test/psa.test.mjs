@@ -26,7 +26,12 @@ test('connector guidance follows the selected vehicle variant and architecture',
   assert.match(text, /pin 3 \(CAN High\).*pin 8 \(CAN Low\)/);
   assert.match(source, /id=94208/);
   assert.match(diagnosticPinout('B78', picasso2.variants[0]).source, /aee2010-full/);
-  assert.match(diagnosticPinout('B78', phase2).text, /architecture-level guidance/);
+  for (const variant of picasso2.variants) {
+    const guidance = diagnosticPinout('B78', variant).text;
+    assert.match(guidance, /pin 3 \(CAN-DIAG High\).*pin 8 \(CAN-DIAG Low\)/);
+    assert.doesNotMatch(guidance, /two passes|pin 6|pin 14/);
+  }
+  assert.match(diagnosticPinout('B78', phase2).text, /21 responding diagnostic addresses.*on this pair/);
   assert.match(diagnosticPinout('other', { architecture: 'NEA2020.full' }).text, /pin 6 .*pin 14 /);
   assert.equal(diagnosticPinout('other', { architecture: 'AEE2001.full' }).source, undefined);
 });
@@ -111,21 +116,23 @@ test('bundles all pinned PSA-RE vehicle files and variants without widening live
   assert.equal(catalog.vehicles.find(({ code }) => code === 'TPV').variants[0].ecus.length, 0);
 });
 
-test('bundles B78 Phase 2 addresses confirmed on the vehicle and keeps other conflicts offline', () => {
+test('bundles B78 Phase 2 extended selectors without changing the earlier profiles', () => {
   const expected = [
-    ['CDPL', 'CDPL_UDS_HELLA', '74A/64A', '730/710'],
-    ['ADDGO', 'PADDGO_INERGY', '775/675', '731/711'],
-    ['ESV', 'MOTED_UDS', '779/679', '730/710'],
-    ['ESV', 'MOTEV_UDS', '779/679', '730/710'],
+    ['BPGA', 'BPGA2010', '731/711', '75'],
+    ['CDPL', 'CDPL_UDS_HELLA', '730/710', '70'],
+    ['BAAS', 'BAAST', '732/712', '7A'],
+    ['ADDGO', 'PADDGO_INERGY', '731/711', '41'],
+    ['ESV', 'MOTED_UDS', '730/710', '72'],
+    ['ESV', 'MOTEV_UDS', '730/710', '71'],
   ];
-  const references = phase2.ecus.flatMap((ecu) =>
-    (ecu.referenceModels || []).map(({ name, key, nodeRequestId, nodeResponseId }) => {
-      const model = catalog.models[key];
-      assert.equal(ecu.models.some((live) => live.key === key), false);
-      assert.ok(model.parameters.some(({ id }) => id === 'F080'));
-      return [ecu.id, name, nodeRequestId + '/' + nodeResponseId, model.requestId + '/' + model.responseId];
-    }));
-  assert.deepEqual(references, expected);
+  const updated = phase2.ecus.flatMap(ecu => ecu.models.flatMap(({ name, key, extendedScanAddress }) => {
+    const model = catalog.models[key];
+    return extendedScanAddress ? [[ecu.id, name, model.requestId + '/' + model.responseId, extendedScanAddress]] : [];
+  }));
+  assert.deepEqual(updated, expected);
+  for (const variant of picasso2.variants.filter(({ id }) => id !== 'phase2')) {
+    assert.ok(variant.ecus.every(ecu => ecu.models.every(link => !link.extendedScanAddress)));
+  }
   const promoted = phase2.ecus.flatMap(ecu => ecu.models.flatMap(({ name, key }) => {
     const model = catalog.models[key];
     return model.identificationOnly ? [[ecu.id, name, model.requestId, model.responseId, model.extendedAddress]] : [];
@@ -366,7 +373,7 @@ test('KWP parameter batches use serialized single-byte keep-alive and close afte
   assert.equal(session.commands.at(-1), 'ATTP0');
 });
 
-test('bundled KWP session profiles follow each vehicle network and B78 guidance explains both passes', () => {
+test('bundled KWP session profiles follow each vehicle network', () => {
   for (const vehicle of catalog.vehicles) for (const variant of vehicle.variants) for (const ecu of variant.ecus) {
     for (const { key } of ecu.models) {
       const model = catalog.models[key];
@@ -375,9 +382,6 @@ test('bundled KWP session profiles follow each vehicle network and B78 guidance 
       }
     }
   }
-  const guidance = diagnosticPinout('B78', phase2).text;
-  assert.match(guidance, /two passes.*6 & 14.*3 & 8/);
-  assert.match(guidance, /cannot switch pins/);
 });
 
 
@@ -433,8 +437,10 @@ const oneEcu = { ecus: [{ id: 'TEST', models: [{ key: 'test' }] }] };
 const extendedModel = { ...esp, services: ['10', '19', '22', '3E'],
   sessions: { '01': 'Default', '03': 'Extended' } };
 
-function additionalIdentityReply(responseId, reference, selector) {
-  const data = ['62', 'F0', '80', ...Array(7).fill('00'), ...reference.match(/../g), ...Array(10).fill('00')];
+function additionalIdentityReply(responseId, reference, selector, referenceOffset = 7) {
+  const bytes = reference.match(/../g);
+  const data = ['62', 'F0', '80', ...Array(referenceOffset).fill('00'), ...bytes,
+    ...Array(22 - referenceOffset - bytes.length).fill('00')];
   const header = selector ? responseId + ' ' + selector : responseId;
   const firstFrameSize = selector ? 5 : 6;
   const nextFrameSize = firstFrameSize + 1;
@@ -468,9 +474,10 @@ test('identifies the B78 Phase 2 EDC17C60 on the shared CMM probe and reads faul
   }
 });
 
-test('extra B78 probes check each route once and require a matching part reference for each ECU', async () => {
-  const routes = additionalPsaRoutes(phase2, catalog.models, 'B78');
+test('legacy extra B78 probes check each route once and require a matching part reference for each ECU', async () => {
+  const routes = additionalPsaRoutes(phase2, catalog.models, 'B78', 0);
   assert.deepEqual(routes.map(({ requestId }) => requestId), ['730', '731', '6C1']);
+  assert.deepEqual(additionalPsaRoutes(phase2, catalog.models, 'B78').map(({ requestId }) => requestId), ['6C1']);
   assert.deepEqual(additionalPsaRoutes({ ...phase2, id: 'phase1' }, catalog.models, 'B78'), []);
   const session = comparisonAdapter(({ command, header, framing }) => {
     if (command !== '22F080') return;
@@ -492,6 +499,39 @@ test('extra B78 probes check each route once and require a matching part referen
   assert.equal(session.commands.at(-1), 'ATTP0');
   assert.ok(makePsaScan({ vehicle: 'B78', variant: phase2.label, variantId: phase2.id, adapter: 'Test',
     firmware: '—', total: 1, ecus: [], outcome: 'stopped', time: 0, additionalRoutes: results }));
+});
+
+test('the regular B78 scan isolates the five missing ECUs and BPGA by selector', async () => {
+  const replies = new Map([
+    ['730/70', additionalIdentityReply('710', '9813167380', '70')],
+    ['730/71', additionalIdentityReply('710', '9816172980', '71')],
+    ['730/72', additionalIdentityReply('710', '9816172880', '72')],
+    ['731/41', additionalIdentityReply('711', '9800202080', '41', 0)],
+    ['732/7A', additionalIdentityReply('712', '9809260680', '7A')],
+  ]);
+  let selector;
+  const session = comparisonAdapter(({ command, header }) => {
+    if (command.startsWith('ATCEA')) selector = command.slice(5);
+    if (command === '22F080') return replies.get(header + '/' + selector);
+  });
+  const ecus = phase2.ecus.filter(ecu => ecu.models.some(link => link.extendedScanAddress));
+  const results = new Map();
+  await scanPsaEcus(session, { ecus }, catalog.models, (id, result) => results.set(id, result),
+    { project: 'B78', includeFaults: true, scanMode: 'compare-sessions' });
+  assert.deepEqual([...results].map(([id, result]) => [id, result.state]), [
+    ['BPGA', 'no-reply'], ['CDPL', 'detected'], ['BAAS', 'detected'], ['ADDGO', 'detected'], ['ESV', 'detected'],
+  ]);
+  const wipers = results.get('ESV');
+  assert.equal(wipers.modelKeys.length, 2);
+  assert.deepEqual(wipers.scenarios.map(attempt => [attempt.extendedAddress, attempt.state]), [['72', 'detected'], ['71', 'detected']]);
+  assert.deepEqual(session.commands.filter(command => !command.startsWith('AT')), Array(6).fill('22F080'));
+  for (const address of ['75', '70', '7A', '41', '72', '71']) {
+    const index = session.commands.indexOf('ATTA' + address);
+    assert.deepEqual(session.commands.slice(index, index + 7), [
+      'ATTA' + address, 'ATCEA' + address, 'ATFCSD' + address + '300000', '22F080',
+      'ATFCSD300000', 'ATCEA', 'ATTAF1',
+    ]);
+  }
 });
 
 test('regular B78 scan identifies the touchscreen, VCI and COM2008P on their own routes', async () => {

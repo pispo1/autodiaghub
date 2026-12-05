@@ -44,11 +44,13 @@ The importer reads vehicle variants and ECU inventories from `cars/`, network in
 
 PSA KWP models carry a bundled HAB or IS session classification derived from the vehicle network inventory. Each target operation opens the documented session (`10C0` → `50C0` for HAB, `81` → `C1` for IS) before diagnostic reads. The parser validates the route and session echo. An acknowledged start establishes a responder even when its identification read fails; the model stays unconfirmed. Operations close with `1081` or `82` in cleanup. A serialized single-byte `3E` → `7E` exchange refreshes the session between requests after 900 ms idle; there is no background timer racing diagnostic traffic. Generic adapter setup is restored afterward. Live scan probes use variable DLC.
 
-B78 connector guidance describes two physical scan passes, IS on pins 6/14 and diagnostic HAB on 3/8, for a single-channel adapter. The app cannot switch pins or infer which physical cable is connected; gateway reachability needs testing. Saved reports are separate runs and are not automatically merged.
+B78 connector guidance directs PSA scans to CAN-DIAG on pins 3/8. The tested Phase 2 scan reached all 21 responding diagnostic addresses over this pair. Connector guidance reflects the selected profile, while the actual wiring depends on the adapter or cable.
 
 For six B78 Phase 2 models that replied in DiagBox, the catalog stores both the model and node-table CAN IDs. The ECU view exposes their definitions for offline decoding. The regular scan uses entries whose CAN IDs pass the live route check.
 
-The B78 Phase 2 regular scan uses the exact model socket addresses for the touchscreen and VCI. The generated definitions mark both as identification-only. Each sends one `F080` probe in the default UDS session with variable CAN framing and requires a B78 part-reference match. The steering-column result retains the COM2008P and VCI identities independently. The opt-in pass probes the shared wiper and rain sensor route and two candidate addresses for the additive pump.
+The B78 Phase 2 regular scan uses the exact model socket addresses for the touchscreen and VCI. The generated definitions mark both as identification-only. Each sends one `F080` probe in the default UDS session with variable CAN framing and requires a B78 part-reference match. The steering-column result retains the COM2008P and VCI identities independently.
+
+The GPC routes attach extended selectors to B78 Phase 2 model links. This scopes the identification-only behavior to the selected variant, including models such as BAAST and BPGA that appear in other profiles. The scanner includes the selector when grouping probes, so each wiper, the rain sensor, the additive pump, and BPGA receive separate identification reads on their shared CAN pairs. The opt-in pass offers the alternate pump address.
 
 The B78 Phase 2 engine scan groups EDC17C60 with the other CMM definitions that share `6A8 → 688` and identification DID `F0FE`. The catalog links the exact EDC17C60 definition from AEE2004.ev, and model-specific reads require a B78 reference match.
 

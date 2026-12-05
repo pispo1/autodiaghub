@@ -2,13 +2,19 @@ require 'fileutils'
 require 'json'
 require 'yaml'
 
-# These B78 Phase 2 modules responded in the DiagBox report. The report
-# contains identification payloads, and their socket CAN IDs remain unverified.
-B78_PHASE2_REFERENCE_MODELS = %w[CDPL_UDS_HELLA PADDGO_INERGY MOTED_UDS MOTEV_UDS].freeze
 # Exact model routes confirmed on B78 Phase 2. VCI's selector was corroborated on the wire.
 B78_PHASE2_IDENTIFICATION_ROUTES = {
   'EMF_DGT_LVDS_BD' => { requestId: '743', responseId: '643' },
   'VCI' => { requestId: '6C8', responseId: '628', extendedAddress: '48' },
+}.freeze
+# B78 FAMILY routes corroborated by the matching PSA-RE UDS model records.
+B78_PHASE2_GPC_ROUTES = {
+  'CDPL_UDS_HELLA' => ['730', '710', '70'],
+  'MOTEV_UDS' => ['730', '710', '71'],
+  'MOTED_UDS' => ['730', '710', '72'],
+  'PADDGO_INERGY' => ['731', '711', '41'],
+  'BAAST' => ['732', '712', '7A'],
+  'BPGA2010' => ['731', '711', '75'],
 }.freeze
 # The B78-specific EDC17C60 references live in the AEE2004 model record.
 B78_PHASE2_EDC17C60 = 'diag/AEE2004.ev/CMM/EDC17C60'.freeze
@@ -192,7 +198,6 @@ def build_variant(root, architectures, models, version, id, label, scan_enabled)
     networks = network_nodes.keys.select { |network| network_nodes[network].include?(node) }
     model_names = model_names_by_node.fetch(node, [])
     routes = []
-    references = []
     model_names.each do |name|
       next unless scan_enabled && addresses.all? { |address| address.is_a?(Integer) && address.between?(0x100, 0x7ff) }
 
@@ -202,6 +207,22 @@ def build_variant(root, architectures, models, version, id, label, scan_enabled)
 
       directory = File.join(root, path)
       model = model_for(directory, path, addresses)
+      gpc_route = id == 'phase2' && architecture == 'AEE2010.ev' && B78_PHASE2_GPC_ROUTES[name]
+      if gpc_route
+        request_id, response_id, selector = gpc_route
+        definition = model || model_for(directory, path, [request_id.to_i(16), response_id.to_i(16)])
+        if definition && definition.values_at(:requestId, :responseId, :protocol, :probe) ==
+                         [request_id, response_id, 'UDS', '22F080']
+          models[path] = definition
+          link = { name: name, key: path, extendedScanAddress: selector }
+          unless model
+            link.merge!(scanRouteVersion: 4, nodeRequestId: format('%03X', addresses[0]),
+                        nodeResponseId: format('%03X', addresses[1]))
+          end
+          routes << link
+          next
+        end
+      end
       if model
         if verified_edc
           next unless model[:protocol] == 'UDS' && model[:identification][:request] == '22F0FE' &&
@@ -222,31 +243,24 @@ def build_variant(root, architectures, models, version, id, label, scan_enabled)
           link[:equipmentReference] = B78_PHASE2_CIROCCO_REFERENCE
         end
         routes << link
-      elsif id == 'phase2' && architecture == 'AEE2010.ev' &&
-            (B78_PHASE2_IDENTIFICATION_ROUTES.key?(name) || B78_PHASE2_REFERENCE_MODELS.include?(name))
+      elsif id == 'phase2' && architecture == 'AEE2010.ev' && B78_PHASE2_IDENTIFICATION_ROUTES.key?(name)
         reference = model_for(directory, path, nil)
         next unless reference
 
         link = { name: name, key: path, nodeRequestId: format('%03X', addresses[0]),
                  nodeResponseId: format('%03X', addresses[1]) }
         verified = B78_PHASE2_IDENTIFICATION_ROUTES[name]
-        if verified
-          next unless reference.values_at(:requestId, :responseId) == verified.values_at(:requestId, :responseId)
+        next unless reference.values_at(:requestId, :responseId) == verified.values_at(:requestId, :responseId)
 
-          models[path] = reference.merge(verified).merge(scanRouteVersion: 2, identificationOnly: true, readDtcs: false, clearDtcs: false)
-          routes << link
-        else
-          models[path] ||= reference
-          references << link
-        end
+        models[path] = reference.merge(verified).merge(scanRouteVersion: 2, identificationOnly: true, readDtcs: false, clearDtcs: false)
+        routes << link
       end
     end
     {
       id: node, name: english(details['name']) || node,
       networks: networks,
       optional: version.fetch('optional_nodes', []).include?(node),
-      modelNames: model_names, models: routes,
-      referenceModels: (references unless references.empty?)
+      modelNames: model_names, models: routes
     }.compact
   end
   {

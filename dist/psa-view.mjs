@@ -1,7 +1,8 @@
 import { additionalRouteRows, listReadings, makePsaReading, makePsaScan, rawExchangeFile,
   scanStateLabels, scanSummary, traceSession } from './history.mjs';
 import { additionalPsaRoutes, availablePsaParameters, clearPsaDtcs, ecuIdentificationIds, formatHex,
-  readPsaDtcs, readPsaParameters, scanAdditionalPsaRoutes, scanPsaEcus, psaConnectionLabel } from './psa.mjs';
+  readPsaDtcs, readPsaParameters, scanAdditionalPsaRoutes, scanPsaEcus, psaConnectionLabel,
+  psaModelForRoute, psaScanRouteVersion } from './psa.mjs';
 import { correlatePsaIdentity, decodePsaReply, definitionPath, identifiedPsaModelKey } from './psa-decode.mjs';
 
 const selectionKey = 'autodiaghub:psa-selection:v1';
@@ -71,9 +72,11 @@ export function renderPsaExplanations(container, explanations = [], renderValues
 export function diagnosticPinout(vehicleCode, { id, architecture }) {
   const psaCan = 'PSA diagnostic CAN uses vehicle pin 3 (CAN High) and pin 8 (CAN Low).';
   if (vehicleCode === 'B78') {
+    let text = 'For PSA ECU scans, use an adapter or cable wired to vehicle pin 3 (CAN-DIAG High) and pin 8 (CAN-DIAG Low).';
+    if (id === 'phase2') text += ' All 21 responding diagnostic addresses in the tested B78 Phase 2 scan were reached on this pair.';
+    else if (id !== 'phase1') text += ' This is architecture-level guidance. Confirm the pinout for your exact variant.';
     return {
-      text: 'For full B78 coverage with a single-channel adapter, scan in two passes: pins 6 & 14 (CAN IS, powertrain/chassis such as BVA and DAE), then pins 3 & 8 (CAN-DIAG HAB, BSI gateway and comfort ECUs). The app cannot switch pins; reconnect through the appropriate adapter cable for each pass. Gateway reachability varies. '
-        + (id === 'phase1' ? '' : 'This is architecture-level guidance. Confirm the pinout for your exact variant.'),
+      text,
       source: id === 'phase1'
         ? 'https://diagnostdata.com/citroen/c4-picasso/ii-2013-2016/remont/general-points/general-points/presentation-multiplexed-structure-aee2010-full/'
         : architecturePinoutSource,
@@ -155,7 +158,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   }
 
   function currentModel() {
-    const model = catalog?.models[modelPicker.value];
+    const model = psaModelForRoute(catalog?.models[modelPicker.value], currentModelLink());
     const connectionProfile = verifiedEcus.has(ecuPicker.value)
       ? results.get(ecuPicker.value)?.connectionProfiles?.[modelPicker.value] : undefined;
     return model && connectionProfile ? { ...model, connectionProfile } : model;
@@ -177,7 +180,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
 
   function currentIdentity() {
     const result = results.get(ecuPicker.value);
-    return result?.scenarios?.find(({ identity }) => identity?.key === modelPicker.value)?.identity ?? result?.identity;
+    return result?.scenarios?.find(({ identity }) => identifiedPsaModelKey(identity) === modelPicker.value)?.identity ?? result?.identity;
   }
 
   function verifiedVariant() {
@@ -488,10 +491,9 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     if (result?.state === 'rejected') {
       rows.push({ label: 'Negative response code', value: '$' + result.rejected.toString(16).toUpperCase().padStart(2, '0') });
     }
-    if (link?.nodeRequestId) rows.push(
-      { label: 'Node table CAN IDs', value: '$' + link.nodeRequestId + ' → $' + link.nodeResponseId },
-      { label: 'Availability', value: model?.identificationOnly ? 'Scan identification only' : 'Offline definition · CAN addresses conflict' },
-    );
+    if (link?.nodeRequestId) rows.push({ label: 'Node table CAN IDs', value: '$' + link.nodeRequestId + ' → $' + link.nodeResponseId });
+    if (model?.identificationOnly) rows.push({ label: 'Availability', value: 'Scan identification only' });
+    else if (link?.nodeRequestId) rows.push({ label: 'Availability', value: 'Offline definition · CAN addresses conflict' });
     renderValues(element('psa-identification'), rows);
     renderValues(element('psa-references'), referenceRows.get(modelPicker.value));
   }
@@ -529,7 +531,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     const eligible = [...liveModels, ...(ecu.referenceModels || [])];
     modelPicker.add(new Option('Choose an ECU definition', ''));
     for (const model of eligible) {
-      const definition = catalog.models[model.key];
+      const definition = psaModelForRoute(catalog.models[model.key], model);
       const label = definition.identificationOnly ? 'Scan identification only' :
         model.nodeRequestId ? 'Offline definition' : definition.protocol;
       modelPicker.add(new Option(model.name + ' · ' + label, model.key));
@@ -1027,7 +1029,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     const context = { vehicle: vehiclePicker.value, variant: variantPicker.value };
     if (!includeEcu) {
       context.scanMode = selectedScanMode();
-      context.scanRouteVersion = 3;
+      context.scanRouteVersion = psaScanRouteVersion;
       if (checkAdditionalRoutes.checked) context.checkAdditionalRoutes = true;
     }
     if (includeEcu && ecuPicker.value) context.ecu = ecuPicker.value;

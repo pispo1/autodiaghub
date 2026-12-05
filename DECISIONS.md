@@ -38,6 +38,8 @@ Offer a separate B78 Phase 2 route check for the touchscreen `743 → 643`, the 
 
 The matching live references establish the exact model routes for the B78 Phase 2 regular scan. Import those two model routes into regular discovery with identification-only access. Keep the three unconfirmed routes in the opt-in pass.
 
+The local DiagBox GPC database resolves the shared IDs through `FAMILY.FAMEXTENDCODETARGET`. Use `72` and `71` for the right and left wipers and `70` for the rain sensor on `730 → 710`. Use `41` for the additive pump and `75` for BPGA on `731 → 711`, and `7A` for the hands-free tailgate sensor on `732 → 712`. Corroborate each CAN ID pair and identification request against the pinned PSA-RE model. Probe these routes in the regular scan using the documented transmit selector as the initial receive selector. A live trace still needs to confirm the new receive selectors. Keep the published alternate pump route in the opt-in pass and preserve earlier route sequences for replay.
+
 The B78 Phase 2 vehicle entry lists EDC17C60, whose only pinned definition lives under AEE2004.ev. Allow this exact cross-architecture reference for B78 Phase 2 because the UDS socket IDs agree and the captured identification reference matches a B78 variant. Require a part-reference match for model-specific parameter and DTC reads. [Pinned EDC17C60 definition](https://github.com/prototux/PSA-RE/blob/67f7581e7622410efdbb29c7eda3b86982b9b450/diag/AEE2004.ev/CMM/EDC17C60/ecu.yml)
 
 Use the exact B78 CIROCCO equipment reference `9813590280` as a model match from the already-recorded `F080` reply. The pinned PSA-RE definition documents the equipment field and the supplied scan agrees with a first-hand B78 installation report. Keep software variant identification based on the pinned catalog. [Pinned CIROCCO F080 definition](https://github.com/prototux/PSA-RE/blob/67f7581e7622410efdbb29c7eda3b86982b9b450/diag/AEE2010.ev/CMB/CIROCCO/dids/F080.yml) · [B78 owner report](https://www.forum-peugeot.com/Forum/threads/tuto-t%C3%A9l%C3%A9codage-et-calibration-dun-nac-rcc-cirocco-cmb_num-sans-diagbox-via-arduino.121767/page-40)
@@ -58,6 +60,8 @@ Keep discovery and reads independent of clearing. The clear action names the det
 
 Show the diagnostic CAN pins for the selected vehicle and variant, with a source link. Label architecture-level wiring when there is no exact variant reference. Keep historical pin labels in saved scans and limit their comparisons to matching labels.
 
+Direct B78 PSA scans to CAN-DIAG on pins 3/8. The supplied B78 Phase 2 scan used this pair for all 21 responding diagnostic addresses, including the touchscreen and VCI.
+
 ## D-008. Add Web Serial for desktop adapters
 
 Show **Connect via serial** when the browser exposes Web Serial. This supports paired Bluetooth Classic SPP adapters and USB serial ELM327 adapters through the browser’s port picker. Both transports use the same command framing and diagnostic operations, and the trace records the transport and serial baud rate. [Chrome Bluetooth Classic support](https://developer.chrome.com/blog/serial-over-bluetooth/)
@@ -71,8 +75,6 @@ The pinned PSA-RE `diag/protocols/KWP-PSA2000.yml` documents cabin session start
 Every KWP scan probe, parameter batch, DTC read, and confirmed clear opens its session and validates the physically addressed positive reply first. Session start counts as an address response even when identification is unsupported; it does not confirm the model. Close an opened session before changing target or restoring generic OBD settings. Keep-alives run between requests after 900 ms idle, never concurrently with an outstanding reply. Long ECU replies and session timing still need hardware testing.
 
 The catalog remains pinned to `67f7581e7622410efdbb29c7eda3b86982b9b450`. This revision describes the B78 BSM_2010, COM2008P, FMUX, and AAS_UDS models as UDS, so they do not receive KWP handshakes. A different protocol for the actual modules requires exact ECU evidence and revised definitions. The framing comparison in D-010 supersedes the earlier deferral of variable DLC. Manual ISO-TP framing remains deferred.
-
-B78 connector guidance describes separate IS (6/14) and diagnostic HAB (3/8) passes with a single-channel adapter and notes variable gateway reachability. This is guidance, not a software pin switch or verified reachability map. Saved scan format and comparisons remain unchanged; automatic merging of passes is not implemented.
 
 ## D-010. Use variable framing for live scans
 

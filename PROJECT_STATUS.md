@@ -9,12 +9,21 @@ The B78 Phase 2 comparison trace from the `IOS-Vlink` BLE adapter reporting ELM3
 - [x] Generate the verified touchscreen and VCI routes as regular read-only identification probes. Verify that VCI addressing is restored and COM2008P retains its existing fault-read behavior.
 - [x] Verify raw scan replay for both historical layouts and the promoted route layout.
 - [x] Verify the regular scan, optional results, and trace export in mobile Chrome with simulated BLE.
+- [x] Record that all 21 responding diagnostic addresses were reached on CAN-DIAG pins 3/8 and update the B78 connector guidance.
 - [ ] Run the updated regular scan on the target B78 Phase 2 vehicle.
 - [x] Match the captured CMM identification against the pinned EDC17C60 definition and verify the shared scan probe and read-only fault handling with synthetic responses.
 - [x] Verify automatic EDC17C60 selection and fault-code reading in mobile Chrome with simulated BLE.
 - [x] Verify that the captured BSI reference resolves to BSI2010_EV in live scan presentation and trace replay even though it matches multiple software variants. Confirmed automatic selection in simulated mobile Chrome.
 - [x] Replay the captured instrument cluster replies and verify that the existing scan selects CIROCCO from its equipment reference. Confirmed automatic selection and the unresolved software variant in simulated mobile Chrome.
 - [ ] Verify EDC17C60 parameter and DTC reads on the target vehicle.
+
+## GPC extended routing — 2026-12-05
+
+- [x] Query the B78 family records for the wiper, rain sensor, additive pump, tailgate sensor, and BPGA target selectors. Cross-check the address columns against the live VCI trace.
+- [x] Verify that the captured DiagBox identification payloads for all five missing ECUs match the pinned model definitions without requiring a unique software variant.
+- [x] Simulate the six separate probes, their adapter setup and cleanup, and replay for the current and earlier route layouts.
+- [x] Verify separate wiper identities and selector labels in simulated mobile Chrome, and replay the earlier B78 hardware capture from raw exchanges.
+- [ ] Confirm the six new routes and their reply selectors in a live B78 Phase 2 scan.
 
 ## Framing comparison update — 2026-12-03
 
