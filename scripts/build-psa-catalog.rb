@@ -21,6 +21,31 @@ B78_PHASE2_EDC17C60 = 'diag/AEE2004.ev/CMM/EDC17C60'.freeze
 # Hardware reference independently documented for a B78 CIROCCO. See DECISIONS.md.
 B78_PHASE2_CIROCCO_REFERENCE = '9813590280'.freeze
 
+# DSD RECO/MNEMORECO discriminators, with payload offsets checked against the pinned PSA-RE layouts.
+B78_PHASE2_WIPER_EVIDENCE = {
+  request: '22D400', bits: '1.7-1.0',
+  values: { 'B78_V1' => '01', 'B78_V2' => '02', 'B78_V3' => '01', 'B78_V4' => '02',
+            'B78_V5' => '01', 'B78_V6' => '02' }
+}.freeze
+B78_PHASE2_VARIANT_EVIDENCE = {
+  'BSI2010_EV' => {
+    request: '22F080', bits: '8.7-12.0',
+    values: {
+      'B78_V1' => '9807682780', 'B78_V2' => '9813868480', 'B78_V3' => '9816228480', 'B78_V4' => '9816238580',
+      'B78_V5' => '9807682780', 'B78_V6' => '9816229880', 'B78_V7' => '9816228480', 'B78_V8' => '9816238580',
+      'B78_V9' => '9819851380', 'B78_V10' => '9819851480', 'B78_V11' => '9819854480', 'B78_V12' => '9816238480',
+      'B78_V13' => '9830707980', 'B78_V14' => '9830707880', 'B78_V15' => '9830707780', 'B78_V16' => '9822746080',
+      'B78_V17' => '9822746280', 'B78_V18' => '9822746380', 'B78_V19' => '9830806480'
+    }
+  },
+  'DMTR_DTC3B' => {
+    request: '21FE', bits: '12.7-13.0',
+    values: { 'B78_V1' => '06E4', 'B78_V2' => '06E4', 'B78_V3' => '06D3', 'B78_V4' => '06E4' }
+  },
+  'MOTED_UDS' => B78_PHASE2_WIPER_EVIDENCE,
+  'MOTEV_UDS' => B78_PHASE2_WIPER_EVIDENCE
+}.freeze
+
 root, revision = ARGV
 abort 'Usage: ruby scripts/build-psa-catalog.rb PSA_RE_CHECKOUT COMMIT_SHA' unless
   root && revision&.match?(/\A[0-9a-f]{40}\z/)
@@ -207,7 +232,9 @@ def build_variant(root, architectures, models, version, id, label, scan_enabled)
 
       directory = File.join(root, path)
       model = model_for(directory, path, addresses)
-      gpc_route = id == 'phase2' && architecture == 'AEE2010.ev' && B78_PHASE2_GPC_ROUTES[name]
+      b78_phase2 = id == 'phase2' && architecture == 'AEE2010.ev'
+      gpc_route = b78_phase2 && B78_PHASE2_GPC_ROUTES[name]
+      variant_evidence = b78_phase2 && B78_PHASE2_VARIANT_EVIDENCE[name]
       if gpc_route
         request_id, response_id, selector = gpc_route
         definition = model || model_for(directory, path, [request_id.to_i(16), response_id.to_i(16)])
@@ -215,6 +242,7 @@ def build_variant(root, architectures, models, version, id, label, scan_enabled)
                          [request_id, response_id, 'UDS', '22F080']
           models[path] = definition
           link = { name: name, key: path, extendedScanAddress: selector }
+          link[:variantEvidence] = variant_evidence if variant_evidence
           unless model
             link.merge!(scanRouteVersion: 4, nodeRequestId: format('%03X', addresses[0]),
                         nodeResponseId: format('%03X', addresses[1]))
@@ -239,6 +267,7 @@ def build_variant(root, architectures, models, version, id, label, scan_enabled)
         end
         models[path] = model
         link = { name: name, key: path }
+        link[:variantEvidence] = variant_evidence if variant_evidence
         if id == 'phase2' && architecture == 'AEE2010.ev' && node == 'CMB' && name == 'CIROCCO'
           link[:equipmentReference] = B78_PHASE2_CIROCCO_REFERENCE
         end

@@ -2,9 +2,22 @@
 
 ## Unreleased
 
+### Fixed
+
+- Raw diagnostic commands accepts pasted `AT SP 6` as `AT TP 6`, handles copied line-continuation markers, and explains why resets, routine control, or fault clears block a batch.
+
+### Removed
+
+- Removed **Compare UDS sessions** and its saved scan and trace summary support. Regular scans still try the documented extended session when default-session identification fails.
+- Removed the optional **Check additional ECU routes** pass and its history and replay handling after the regular scan reached all 26 DiagBox responders on the tested B78 Phase 2.
+- Removed the parking assistance preset from **Raw diagnostic commands**.
+
 ### Added
 
-- Added GPC extended-address identification for both wipers, the rain/light sensor, the additive pump, the hands-free tailgate sensor, and BPGA to the regular B78 Phase 2 scan.
+- Added B78 Phase 2 variant identification for BSI2010_EV, the voltage stabiliser, and both wipers using additional read-only identification fields.
+- Added **Reuse last scan** for PSA ECU responders, on-demand verification when opening an ECU, and **Force full rescan** for checking the complete profile again.
+- Added a one-run opt-in for UDS ECU resets, routine control, and clear-all in **Raw diagnostic commands**, with a warning and fault reads around the clear request.
+- Added extended CAN identification for both wipers, the rain/light sensor, the additive pump, the hands-free tailgate sensor, and BPGA to the regular B78 Phase 2 scan.
 - Automatically select the B78 Phase 2 CIROCCO instrument cluster when its documented equipment reference matches the scan reply.
 - Automatically select the matched ECU model when a part reference identifies one model with multiple possible software variants, including BSI2010_EV on B78.
 - Added automatic Bosch EDC17C60 identification and read-only diagnostics for B78 Phase 2.
@@ -43,7 +56,7 @@
 
 ### Changed
 
-- Live PSA scans use variable framing for identification. The documented extended-session fallback and optional UDS session comparison remain available. Older fixed-framing traces still replay.
+- Live PSA scans use variable framing for identification. The scan falls back to the documented extended session when needed. Older fixed-framing traces still replay.
 
 - PSA scans now compare fixed and variable CAN framing for every probe, plus a documented extended UDS session, even after an earlier success. KWP retains its HAB/IS session commands in both framing modes.
 - ECU overviews, saved scans, History and trace exports retain per-scenario results. Later ECU reads reuse a successful connection profile, and scans stop with partial results if an acknowledged session cannot be closed. Existing trace replay remains supported.

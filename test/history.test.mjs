@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  clearSavedReadings, compareScans, deleteReading, historyBackupFile, importHistoryBackup, listReadings, makePsaReading, makePsaScan,
-  makeReading, rawExchangeFile, saveReading,
+  clearSavedReadings, compareScans, deleteReading, hasReusablePsaScans, historyBackupFile, importHistoryBackup,
+  latestReusablePsaScan, listReadings, makePsaReading, makePsaScan, makeReading, rawExchangeFile, saveReading, saveReusablePsaScan,
   scanBaselines, scanRows, scanSummary, traceSession, trendFor,
 } from '../dist/history.mjs';
 import { createSessionTrace, readSessionTrace, saveSessionTrace, sessionTraceFile, sessionTraceKey } from '../dist/session-trace.mjs';
@@ -84,6 +84,29 @@ test('clears saved history across all modes, including unreadable records, and p
   assert.equal(storage.length, 2);
   assert.equal(storage.getItem(sessionTraceKey), '{}');
   assert.equal(storage.getItem('other-setting'), 'keep');
+});
+
+test('remembers only responders from the newest completed scan of each vehicle profile', () => {
+  const storage = memoryStorage();
+  const makeScan = (variantId, time, outcome = 'complete') => makePsaScan({
+    vehicle: 'B78', variant: variantId, variantId, adapter: 'Test adapter', firmware: '1.0', time, outcome, total: 2,
+    ecus: [{ id: 'TEST', name: 'Test ECU', state: 'detected', modelKeys: ['test'], faults: ['P0562-01'] },
+      { id: 'OTHER', name: 'Other ECU', state: 'no-reply' }],
+  });
+  saveReusablePsaScan(storage, makeScan('phase2', 30));
+  saveReusablePsaScan(storage, makeScan('phase2', 20));
+  saveReusablePsaScan(storage, makeScan('phase2', 40, 'stopped'));
+  saveReusablePsaScan(storage, makeScan('phase1', 50));
+  assert.equal(hasReusablePsaScans(storage), true);
+  assert.deepEqual(latestReusablePsaScan(storage, 'B78', 'phase2'), { time: 30, ids: ['TEST'] });
+  assert.deepEqual(latestReusablePsaScan(storage, 'B78', 'phase1'), { time: 50, ids: ['TEST'] });
+  assert.equal(latestReusablePsaScan(storage, 'B58', 'phase2'), undefined);
+  assert.deepEqual(listReadings(storage), []);
+  saveReading(storage, makeScan('phase2', 60));
+  assert.deepEqual(latestReusablePsaScan(storage, 'B78', 'phase2'), { time: 60, ids: ['TEST'] });
+  clearSavedReadings(storage);
+  assert.equal(hasReusablePsaScans(storage), false);
+  assert.equal(latestReusablePsaScan(storage, 'B78', 'phase2'), undefined);
 });
 
 test('backs up all reading types and merges by saved ID without duplicating or overwriting records', () => {

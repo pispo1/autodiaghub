@@ -1,7 +1,6 @@
-import { additionalRouteRows, isReading, makePsaReading, makePsaScan, makeReading, scanRows, scanSummary } from './history.mjs';
+import { isReading, makePsaReading, makePsaScan, makeReading, scanRows, scanSummary } from './history.mjs';
 import { readGeneralOBD } from './modes.mjs';
-import { additionalPsaRoutes, readPsaDtcs, readPsaParameters, recordedPsaCommand,
-  scanAdditionalPsaRoutes, scanPsaEcus } from './psa.mjs';
+import { readPsaDtcs, readPsaParameters, recordedPsaCommand, scanPsaEcus } from './psa.mjs';
 
 const text = (value) => typeof value === 'string';
 const date = (value) => text(value) && Number.isFinite(Date.parse(value));
@@ -106,41 +105,31 @@ async function recoverPsa(recorded, entry, catalog, time, adapter) {
     const scanProfile = { ...profile, ecus: profile.ecus.map(ecu => ({
       ...ecu, models: ecu.models.filter(link =>
         (link.scanRouteVersion ?? catalog.models[link.key].scanRouteVersion ?? 1) <= scanRouteVersion)
-        .map(link => scanRouteVersion >= 4 ? link : { ...link, extendedScanAddress: undefined }),
+        .map(link => scanRouteVersion >= 5 ? link : { ...link, variantEvidence: undefined,
+          extendedScanAddress: scanRouteVersion >= 4 ? link.extendedScanAddress : undefined }),
     })) };
-    const recordedExtraVersion = scanRouteVersion >= 4 ? undefined :
-      scanRouteVersion >= 2 ? 0 : (entry.context.additionalRouteVersion === 2 ? 2 : 1);
-    const routes = entry.context.checkAdditionalRoutes === true
-      ? additionalPsaRoutes(profile, catalog.models, project, recordedExtraVersion)
-      : [];
-    const additionalRoutes = [];
     const total = scanProfile.ecus.filter(({ models }) => models.length).length;
     const includeFaults = entry.exchanges.some(({ request }) => request === '190209' || request === '17FF00');
     const recordedMode = entry.context.scanMode;
-    const scanMode = ['variable', 'compare-sessions', 'quick', 'compare', 'legacy'].includes(recordedMode) ? recordedMode :
-      entry.exchanges.some(({ request }) => /^ATV[01]$/.test(request)) ? 'compare' : 'legacy';
+    if (recordedMode !== undefined && !['variable', 'quick', 'compare', 'legacy'].includes(recordedMode)) return null;
+    const scanMode = recordedMode ??
+      (entry.exchanges.some(({ request }) => /^ATV[01]$/.test(request)) ? 'compare' : 'legacy');
     let interrupted = Boolean(entry.error);
     try {
       await scanPsaEcus(recorded, scanProfile, catalog.models, (id, result) => {
         ecus.push({ id, name: profile.ecus.find((item) => item.id === id).name, ...result });
       }, { project, includeFaults, scanMode,
         shouldStop: () => recorded.peek() === 'ATD' });
-      if (ecus.length === total && routes.length && !recorded.done()) {
-        await scanAdditionalPsaRoutes(recorded, routes, catalog.models, project,
-          (result) => additionalRoutes.push(result),
-          () => recorded.done() || (additionalRoutes.length > 0 && recorded.peek() === 'ATD'));
-      }
     } catch {
       interrupted = true;
     }
     if (!ecus.length) return null;
     interrupted ||= !recorded.done();
-    const outcome = interrupted ? 'interrupted' : ecus.length === total && additionalRoutes.length === routes.length ? 'complete' : 'stopped';
+    const outcome = interrupted ? 'interrupted' : ecus.length === total ? 'complete' : 'stopped';
     const exchanges = entry.exchanges.map((exchange) => text(exchange.response) || text(exchange.error)
       ? exchange : { ...exchange, error: 'No reply recorded.' });
     return makePsaScan({ vehicle, variant: profile.label, variantId: variant, adapter, firmware: '—',
-      ecus, total, time, outcome, includeFaults, scanMode, exchanges,
-      ...(routes.length ? { additionalRoutes } : {}) });
+      ecus, total, time, outcome, includeFaults, scanMode, exchanges });
   }
 
   const node = profile.ecus.find(({ id }) => id === ecu);
@@ -207,5 +196,5 @@ export function replayPreview(reading) {
 export function replayDetectedRows(scan) {
   const ecus = scan.ecus.filter(({ state }) => state === 'detected');
   return [{ label: 'Detected ECUs', value: ecus.length ? String(ecus.length) : '0 · None detected' },
-    ...scanRows({ ecus }), ...additionalRouteRows(scan.additionalRoutes)];
+    ...scanRows({ ecus })];
 }

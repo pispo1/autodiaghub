@@ -5,6 +5,8 @@ export { decodePsaParameter, formatHex } from './psa-decode.mjs';
 
 const canId = /^[1-7][0-9A-F]{2}$/;
 const readRequest = /^(?:22[0-9A-F]{4}|21[0-9A-F]{2}|190209|17FF00)$/;
+const rawResetRequest = /^110[1-5]$/;
+const rawRoutineRequest = /^310[1-3][0-9A-F]{4}(?:[0-9A-F]{2})*$/;
 const probeSetting = /^AT(?:TP6|H1|CAF1|CFC1|D0|S1|V[01]|AT[012]|ST[0-9A-F]{2}|(?:SH|CRA|FCSH)[1-7][0-9A-F]{2}|FCSD30[0-9A-F]{4}|FCSM[01])$/;
 const probeSessionEnd = new Map([['1003', '1001'], ['10C0', '1081'], ['81', '82']]);
 const probeSessionCommands = new Set([...probeSessionEnd.keys(), ...probeSessionEnd.values()]);
@@ -12,9 +14,10 @@ const dtcServices = {
   UDS: { read: '190209', clear: '14FFFFFF' },
   'KWP-PSA2000': { read: '17FF00', clear: '14FF00' },
 };
+const rawFaultRead = '1902FF';
 const hex = (value) => value.toString(16).toUpperCase().padStart(2, '0');
 
-export function parsePsaResponse(raw, request, responseId, { allowMultiple = false, extendedAddress } = {}) {
+export function parsePsaResponse(raw, request, responseId, { extendedAddress } = {}) {
   const lines = vehicleReplyLines(raw, request);
   const payloads = [];
   const capacity = extendedAddress ? 6 : 7;
@@ -52,11 +55,10 @@ export function parsePsaResponse(raw, request, responseId, { allowMultiple = fal
 
   const service = Number.parseInt(request.slice(0, 2), 16);
   const identifier = request.slice(2).match(/../g)?.map((byte) => Number.parseInt(byte, 16)) || [];
-  const echoed = service === 0x19 ? [0x02] :
-    [0x10, 0x21, 0x22].includes(service) || request === '14FF00' ? identifier : [];
+  const echoed = service === 0x19 ? [0x02] : service === 0x31 ? identifier.slice(0, 3) :
+    [0x10, 0x11, 0x21, 0x22].includes(service) || request === '14FF00' ? identifier : [];
   const prefix = [service + 0x40, ...echoed];
   const positives = payloads.filter((bytes) => prefix.every((byte, index) => bytes[index] === byte));
-  if (allowMultiple && positives.length) return { payloads: positives.map((bytes) => bytes.slice(prefix.length)) };
   if (positives.length === 1) return { data: positives[0].slice(prefix.length) };
   if (positives.length > 1) throw new OBDReplyError('invalid', 'The ECU returned multiple matching responses.');
   const negative = payloads.find((bytes) => bytes[0] === 0x7f && bytes[1] === service && bytes.length === 3);
@@ -93,21 +95,26 @@ async function withPsaAdapter(session, operation) {
   }
 }
 
-export async function runCanCommandBatch(session, input, onExchange) {
+export async function runCanCommandBatch(session, input, onExchange, { allowStateChanges = false } = {}) {
   const commands = [];
   let requestId;
   let responseId;
   let hasVehicleRequest = false;
   let expectedEnd;
   for (const [index, line] of input.split(/\r\n|\n|\r/).entries()) {
-    const command = line.replace(/[ \t]/g, '').toUpperCase();
+    const pastedCommand = line.replace(/[\s\u2060]/g, '').replace(/\\$/, '').toUpperCase();
+    const command = pastedCommand === 'ATSP6' ? 'ATTP6' : pastedCommand;
     if (!command) continue;
+    const reset = rawResetRequest.test(command);
+    const clear = command === dtcServices.UDS.clear;
+    const stateChanging = reset || rawRoutineRequest.test(command) || clear;
     if (probeSetting.test(command)) {
       if (hasVehicleRequest) throw new Error('Put adapter settings before vehicle requests (line ' + (index + 1) + ').');
       if (command.startsWith('ATSH')) requestId = command.slice(4);
       if (command.startsWith('ATCRA')) responseId = command.slice(5);
-    } else if (readRequest.test(command) || probeSessionCommands.has(command)) {
+    } else if (readRequest.test(command) || probeSessionCommands.has(command) || (allowStateChanges && stateChanging)) {
       if (!requestId || !responseId) throw new Error('Set AT SH and AT CRA before sending a vehicle request.');
+      if (clear && requestId === '7DF') throw new Error('Use a physical ECU request address for fault clearing.');
       if (probeSessionEnd.has(command)) {
         if (expectedEnd) throw new Error('End the current diagnostic session with ' + expectedEnd + ' first.');
         expectedEnd = probeSessionEnd.get(command);
@@ -116,10 +123,18 @@ export async function runCanCommandBatch(session, input, onExchange) {
           throw new Error('Session command ' + command + ' has no matching session start.');
         }
         expectedEnd = undefined;
-      }
+      } else if (reset) expectedEnd = undefined;
       hasVehicleRequest = true;
     } else {
-      throw new Error('Unsupported read-only command on line ' + (index + 1) + '.');
+      const location = ' on line ' + (index + 1) + '. ';
+      if (stateChanging) {
+        throw new Error('Unsupported read-only command' + location +
+          'This request can change ECU state or clear fault data. Review the warning and enable Allow ECU changes for this run.');
+      }
+      if (/^14(?:[0-9A-F]{2}){2,3}$/.test(command)) {
+        throw new Error('Unsupported fault clear' + location + 'The raw panel supports UDS clear-all (14 FF FF FF).');
+      }
+      throw new Error('Unsupported read-only command on line ' + (index + 1) + '. No commands were sent.');
     }
     commands.push(command);
   }
@@ -138,12 +153,48 @@ export async function runCanCommandBatch(session, input, onExchange) {
       if (command.startsWith('AT') && !replyLines(raw, command).includes('OK')) {
         throw new Error('The adapter did not accept ' + command + '.');
       }
-      if (probeSessionCommands.has(command)) {
+      if (probeSessionCommands.has(command) || rawResetRequest.test(command) || rawRoutineRequest.test(command)) {
         try {
           checkedData(parsePsaResponse(raw, command, responseId));
         } catch (error) {
           throw new Error('The ECU did not acknowledge ' + command + '. See the raw reply.', { cause: error });
         }
+      }
+      return raw;
+    }
+
+    async function readFaults() {
+      const raw = await send(rawFaultRead);
+      return decodePsaDtcs(checkedData(parsePsaResponse(raw, rawFaultRead, responseId)), {});
+    }
+
+    async function clearFaults(command) {
+      try {
+        await readFaults();
+      } catch (error) {
+        throw new Error('Fault clear was not sent. The ECU did not return a valid pre-clear fault list. See the raw reply.', { cause: error });
+      }
+
+      let acknowledgementError;
+      try {
+        const raw = await send(command);
+        if (checkedData(parsePsaResponse(raw, command, responseId)).length !== 0) {
+          throw new Error('The ECU returned an unexpected clear acknowledgement.');
+        }
+      } catch (error) {
+        acknowledgementError = error;
+      }
+
+      try {
+        if (!session.closed) await readFaults();
+        else throw new Error('The adapter disconnected.');
+      } catch (error) {
+        const message = acknowledgementError ? 'Fault clear was unconfirmed and the follow-up read failed.' :
+          'The ECU acknowledged fault clearing, but the follow-up read failed.';
+        throw new Error(message + ' See the raw replies.', { cause: error });
+      }
+      if (acknowledgementError) {
+        throw new Error('Fault clear was unconfirmed. See the raw reply and follow-up fault read.', { cause: acknowledgementError });
       }
     }
 
@@ -152,8 +203,9 @@ export async function runCanCommandBatch(session, input, onExchange) {
     try {
       for (const command of commands) {
         if (probeSessionEnd.has(command)) activeEnd = probeSessionEnd.get(command);
-        await send(command);
-        if (command === activeEnd) activeEnd = undefined;
+        if (command === dtcServices.UDS.clear) await clearFaults(command);
+        else await send(command);
+        if (command === activeEnd || rawResetRequest.test(command)) activeEnd = undefined;
       }
     } catch (error) {
       batchError = error;
@@ -191,7 +243,7 @@ const kwpSessions = {
   IS: { open: '81', close: '82' },
 };
 export const recordedPsaCommand = Symbol('recorded PSA command');
-export const psaScanRouteVersion = 4;
+export const psaScanRouteVersion = 5;
 
 export function psaModelForRoute(model, link) {
   if (!link?.extendedScanAddress) return model;
@@ -358,7 +410,7 @@ export async function scanPsaEcus(session, variant, models, onResult, {
   shouldStop = () => false, includeFaults = false, project, scanMode = 'variable',
 } = {}) {
   if (scanMode === 'legacy') return scanPsaOnce(session, variant, models, onResult, { shouldStop, includeFaults, project });
-  const variableOnly = scanMode === 'variable' || scanMode === 'compare-sessions';
+  const variableOnly = scanMode === 'variable';
   const stopAfterIdentification = scanMode === 'variable' || scanMode === 'quick';
   let exchangeCount = 0;
   const counted = {
@@ -422,19 +474,20 @@ export async function scanPsaEcus(session, variant, models, onResult, {
             }
           };
           try {
-            await withTarget(counted, model, async (active, sessionReply) => {
+            const probeTarget = async (active, sessionReply) => {
               // UDS extended-session acknowledgement alone is not model identification.
               if (sessionReply) {
                 if (model.protocol === 'KWP-PSA2000') accept(sessionReply);
                 else attempt.replies.push(sessionReply);
               }
-              const response = model.extendedAddress
-                ? await readIdentification(active, model.probe, model.responseId, model.extendedAddress)
-                : await requestRead(active, model, model.probe);
+              const readProbe = (request) => model.extendedAddress
+                ? readExtendedIdentification(active, request, model)
+                : requestRead(active, model, request);
+              const response = await readProbe(model.probe);
               if (response.data?.length) {
                 const reply = { request: model.probe, data: response.data, modelKeys: keys };
+                let identity = correlatePsaIdentity(ecu.models, models, [reply], project);
                 if (model.identificationOnly) {
-                  const identity = correlatePsaIdentity(ecu.models, models, [reply], project);
                   if (identifiedPsaModelKey(identity) === undefined) {
                     attempt.replies.push(reply);
                     attempt.state = 'invalid';
@@ -444,16 +497,29 @@ export async function scanPsaEcus(session, variant, models, onResult, {
                   attempt.identity = identity;
                 }
                 accept(reply, true);
+                const candidate = identifiedPsaModelKey(identity);
+                const evidence = ecu.models.find(({ key }) => key === candidate)?.variantEvidence;
+                if (identity.confidence === 'ambiguous' && evidence && evidence.request !== model.probe &&
+                    readRequest.test(evidence.request)) {
+                  const extra = await readProbe(evidence.request);
+                  if (extra.data?.length) {
+                    accept({ request: evidence.request, data: extra.data, modelKeys: [candidate] });
+                    identity = correlatePsaIdentity(ecu.models, models, attempt.replies, project);
+                    if (model.identificationOnly) attempt.identity = identity;
+                  }
+                }
               }
               else if (response.rejected !== undefined) {
                 attempt.rejected = response.rejected;
                 if (attempt.state !== 'detected') attempt.state = 'rejected';
               } else if (attempt.state !== 'detected') attempt.state = 'invalid';
-            }, profile);
+            };
+            await withTarget(counted, model, (active, sessionReply) => withExtendedAddress(active, model.extendedAddress,
+              () => probeTarget(active, sessionReply)), profile);
           } catch (error) {
             attempt.error = error.message;
             if (unsupportedRouteSetting(error, model.extendedAddress)) {
-              attempt.state = 'unsupported';
+              if (attempt.state !== 'detected') attempt.state = 'unsupported';
             } else if (!(error instanceof OBDReplyError)) {
               if (attempt.state !== 'detected') attempt.state = 'error';
               attempt.exchangeEnd = exchangeCount;
@@ -505,32 +571,6 @@ export async function scanPsaEcus(session, variant, models, onResult, {
   });
 }
 
-// Exact B78 Phase 2 models from the DiagBox comparison. Each route is a read-only candidate.
-const additionalB78Routes = [
-  { names: ['EMF_DGT_LVDS_BD'], requestId: '743', responseId: '643', legacyVersion: 1 },
-  { names: ['MOTED_UDS', 'MOTEV_UDS', 'CDPL_UDS_HELLA'], requestId: '730', responseId: '710', legacyVersion: 0 },
-  { names: ['PADDGO_INERGY'], requestId: '731', responseId: '711', legacyVersion: 0 },
-  // Alternate CAN route published for PADDGO_INERGY in arduino-psa-diag/ECU_LIST.md.
-  { names: ['PADDGO_INERGY'], requestId: '6C1', responseId: '601', catalogRequestId: '731', catalogResponseId: '711' },
-  { names: ['VCI'], requestId: '6C8', responseId: '628', extendedAddress: '48', legacyVersion: 2 },
-];
-
-export function additionalPsaRoutes(variant, models, project, recordedVersion) {
-  if (project !== 'B78' || variant?.id !== 'phase2' || variant.architecture !== 'AEE2010.ev') return [];
-  const links = variant.ecus.flatMap(({ models: live, referenceModels = [] }) =>
-    [...referenceModels, ...live.filter(link => link.extendedScanAddress || models[link.key].identificationOnly)]);
-  return additionalB78Routes.flatMap(({ names, requestId, responseId, extendedAddress, legacyVersion,
-    catalogRequestId = requestId, catalogResponseId = responseId }) => {
-    if (legacyVersion !== undefined && !(recordedVersion >= legacyVersion)) return [];
-    const candidates = links.filter(({ name, key }) => {
-      const model = models[key];
-      return names.includes(name) && model?.protocol === 'UDS' && model.probe === '22F080' &&
-        model.requestId === catalogRequestId && model.responseId === catalogResponseId;
-    });
-    return candidates.length === names.length ? [{ candidates, requestId, responseId, extendedAddress }] : [];
-  });
-}
-
 function extendedAddressSettings(address) {
   return [['ATTA' + address, 'ATTAF1'], ['ATCEA' + address, 'ATCEA'], ['ATFCSD' + address + '300000', 'ATFCSD300000']];
 }
@@ -539,79 +579,24 @@ function unsupportedRouteSetting(error, address) {
   return error.command === 'ATV1' || (address && extendedAddressSettings(address).some(([command]) => command === error.command));
 }
 
-async function readIdentification(session, request, responseId, extendedAddress, { allowMultiple = false } = {}) {
+async function readExtendedIdentification(session, request, { responseId, extendedAddress }) {
+  return parsePsaResponse(await session.command(request, 4500), request, responseId, { extendedAddress });
+}
+
+async function withExtendedAddress(session, extendedAddress, operation) {
+  if (!extendedAddress) return operation();
   const restore = [];
   try {
-    if (extendedAddress) {
-      for (const [command, reset] of extendedAddressSettings(extendedAddress)) {
-        await adapterSetting(session, command);
-        restore.unshift(reset);
-      }
+    for (const [command, reset] of extendedAddressSettings(extendedAddress)) {
+      await adapterSetting(session, command);
+      restore.unshift(reset);
     }
-    const raw = await session.command(request, 4500);
-    return parsePsaResponse(raw, request, responseId, { allowMultiple, extendedAddress });
+    return await operation();
   } finally {
     if (!session.closed) {
       for (const command of restore) await adapterSetting(session, command);
     }
   }
-}
-
-export async function scanAdditionalPsaRoutes(session, routes, models, project, onResult, shouldStop = () => false) {
-  if (!routes.length || shouldStop()) return;
-  const request = '22F080';
-  return withPsaAdapter(session, async () => {
-    for (const { candidates, requestId, responseId, extendedAddress } of routes) {
-      if (shouldStop()) break;
-      const model = { ...models[candidates[0].key], requestId, responseId };
-      const result = { requestId, responseId, request, names: candidates.map(({ name }) => name), state: 'no-reply', matches: [] };
-      if (extendedAddress) result.extendedAddress = extendedAddress;
-      try {
-        await withTarget(session, model, async (active) => {
-          const response = await readIdentification(active, request, responseId, extendedAddress, { allowMultiple: true });
-          if (response.rejected !== undefined) {
-            result.state = 'rejected';
-            result.note = 'NRC $' + hex(response.rejected);
-            return;
-          }
-          result.state = 'unmatched';
-          for (const data of response.payloads) {
-            const identity = correlatePsaIdentity(candidates, models, [{ request, data }], project);
-            const matches = identity.confidence === 'high' ? [identity] : identity.matches;
-            const references = identity.references || [];
-            const keys = new Set(matches.map(({ key }) => key));
-            if (keys.size > 1) {
-              result.note = 'The identification reply matches more than one candidate.';
-              continue;
-            }
-            if (!keys.size) {
-              result.note = references.length ? 'Reference ' + [...new Set(references.map(({ reference }) => reference))].join(', ') +
-                ' did not match a B78 candidate.' : 'The reply did not contain a complete part reference.';
-              continue;
-            }
-            const [{ key, reference, variant }] = matches;
-            const name = candidates.find((candidate) => candidate.key === key).name;
-            if (!result.matches.some((match) => match.name === name && match.reference === reference)) {
-              const match = { name, reference };
-              if (matches.length === 1) match.variant = variant;
-              result.matches.push(match);
-            }
-          }
-          if (result.matches.length) result.state = 'detected';
-        }, { framing: 'variable', session: 'default' });
-      } catch (error) {
-        result.note = error.message;
-        if (unsupportedRouteSetting(error, extendedAddress)) result.state = 'unsupported';
-        else if (error instanceof OBDReplyError) result.state = error.kind === 'invalid' ? 'invalid' : 'no-reply';
-        else {
-          result.state = 'error';
-          onResult(result);
-          throw error;
-        }
-      }
-      onResult(result);
-    }
-  });
 }
 
 function checkedData(response) {

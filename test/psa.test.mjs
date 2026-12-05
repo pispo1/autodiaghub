@@ -2,10 +2,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
-  additionalPsaRoutes, clearPsaDtcs, decodePsaDtcs, decodePsaParameter, ecuIdentificationIds, parsePsaResponse,
-  readPsaDtcs, readPsaParameters, runCanCommandBatch, scanAdditionalPsaRoutes, scanPsaEcus,
+  clearPsaDtcs, decodePsaDtcs, decodePsaParameter, ecuIdentificationIds, parsePsaResponse,
+  readPsaDtcs, readPsaParameters, runCanCommandBatch, scanPsaEcus,
 } from '../dist/psa.mjs';
-import { additionalRouteRows, makePsaScan } from '../dist/history.mjs';
 import { diagnosticPinout } from '../dist/psa-view.mjs';
 
 const catalog = JSON.parse(readFileSync(new URL('../dist/psa/catalog.json', import.meta.url)));
@@ -58,9 +57,10 @@ test('raw PSA commands preserve the replies and restore ECU and adapter settings
     ['75D/1001', '65D 02 50 01\r'],
   ]));
   const exchanges = [];
-  await runCanCommandBatch(session, 'at sh 75d\r\nAT CRA 65D\nAT V1\n10 03\n22 F0 80', (...args) => exchanges.push(args));
+  const input = ['AT SP 6\\', '\u2060at sh 75d\\', 'AT CRA 65D\\', 'AT V1', '10 03', '22 F0 80'].join('\r\n');
+  await runCanCommandBatch(session, input, (...args) => exchanges.push(args));
   assert.deepEqual(exchanges, [
-    ['ATSH75D', 'OK'], ['ATCRA65D', 'OK'], ['ATV1', 'OK'],
+    ['ATTP6', 'OK'], ['ATSH75D', 'OK'], ['ATCRA65D', 'OK'], ['ATV1', 'OK'],
     ['1003', '65D 02 50 03\r'], ['22F080', '65D 04 62 F0 80 01\r'], ['1001', '65D 02 50 01\r'],
   ]);
   assert.deepEqual(session.commands.slice(-7), ['1001', 'ATD', 'ATM0', 'ATE0', 'ATH0', 'ATCAF1', 'ATTP0']);
@@ -69,7 +69,10 @@ test('raw PSA commands preserve the replies and restore ECU and adapter settings
 test('raw PSA commands block writes up front and stop when session start is unacknowledged', async () => {
   const session = adapter(new Map());
   const route = 'AT SH 6BC\nAT CRA 69C\n';
-  await assert.rejects(runCanCommandBatch(session, route + '81\n21 80\n14 FF 00', () => {}), /Unsupported read-only command/);
+  await assert.rejects(runCanCommandBatch(session, route + '81\n21 80\n14 FF 00', () => {}), /Unsupported fault clear on line 5/);
+  for (const command of ['31010100', '1101']) {
+    await assert.rejects(runCanCommandBatch(session, route + '1003\n' + command, () => {}), /line 4.*Allow ECU changes/);
+  }
   assert.deepEqual(session.commands, []);
   const exchanges = [];
   await assert.rejects(runCanCommandBatch(session, route + '81\n21 80', (...args) => exchanges.push(args)),
@@ -77,6 +80,49 @@ test('raw PSA commands block writes up front and stop when session start is unac
   assert.deepEqual(exchanges.slice(-2), [['81', 'NO DATA'], ['82', 'NO DATA']]);
   assert.equal(session.commands.includes('2180'), false);
   assert.equal(session.commands.at(-1), 'ATTP0');
+});
+
+test('raw ECU routine control and reset require opt-in and stop on an unconfirmed reply', async () => {
+  const setup = 'AT SH 75D\nAT CRA 65D\n1003\n';
+  const routine = '3101010012345678';
+  const batch = setup + routine + '\n1101';
+  for (const [reply, acknowledged] of [['65D 04 71 01 01 00', true], ['65D 04 71 01 01 01', false]]) {
+    const session = adapter(new Map([
+      ['75D/1003', '65D 02 50 03'], ['75D/1001', '65D 02 50 01'],
+      ['75D/' + routine, reply], ['75D/1101', '65D 02 51 01'],
+    ]));
+    const run = (input) => runCanCommandBatch(session, input, () => {}, { allowStateChanges: true });
+    if (acknowledged) await run(batch);
+    else await assert.rejects(run(batch), /did not acknowledge 31/);
+    assert.deepEqual(session.commands.filter(command => !command.startsWith('AT')),
+      ['1003', routine, acknowledged ? '1101' : '1001']);
+    assert.equal(session.commands.at(-1), 'ATTP0');
+  }
+});
+
+test('raw UDS fault clearing uses the manual CAN route and brackets a single clear with fault reads', async () => {
+  const input = 'AT SH 75D\nAT CRA 65D\n14 FF FF FF';
+  const cases = [
+    { pre: '65D 03 59 02 FF', ack: '65D 01 54', post: '65D 03 59 02 FF' },
+    { pre: '65C 03 59 02 FF', error: /Fault clear was not sent/ },
+    { pre: '65D 03 59 02 FF', post: '65D 03 59 02 FF', error: /Fault clear was unconfirmed/ },
+    { pre: '65D 03 59 02 FF', ack: '65D 01 54', error: /follow-up read failed/ },
+  ];
+  for (const { pre, ack, post, error } of cases) {
+    const session = adapter(new Map([
+      ['75D/1902FF', [pre, post]], ['75D/14FFFFFF', ack],
+    ]));
+    await assert.rejects(runCanCommandBatch(session, input, () => {}), /line 3.*Allow ECU changes/);
+    await assert.rejects(runCanCommandBatch(session, input.replace('75D', '7DF'), () => {},
+      { allowStateChanges: true }), /physical ECU request address/);
+    assert.deepEqual(session.commands, []);
+    const run = runCanCommandBatch(session, input, () => {}, { allowStateChanges: true });
+    if (error) await assert.rejects(run, error);
+    else await run;
+    const vehicleCommands = session.commands.filter(command => !command.startsWith('AT'));
+    assert.deepEqual(vehicleCommands, pre.startsWith('65C') ? ['1902FF'] : ['1902FF', '14FFFFFF', '1902FF']);
+    assert.equal(session.commands.at(-1), 'ATTP0');
+  }
 });
 
 test('bundles both Picasso generations and the exact ECU routes from a pinned revision', () => {
@@ -441,15 +487,50 @@ function additionalIdentityReply(responseId, reference, selector, referenceOffse
   const bytes = reference.match(/../g);
   const data = ['62', 'F0', '80', ...Array(referenceOffset).fill('00'), ...bytes,
     ...Array(22 - referenceOffset - bytes.length).fill('00')];
+  return identityCanFrames(responseId, data, selector);
+}
+
+function identityCanFrames(responseId, data, selector) {
   const header = selector ? responseId + ' ' + selector : responseId;
   const firstFrameSize = selector ? 5 : 6;
   const nextFrameSize = firstFrameSize + 1;
-  const frames = [header + ' 10 19 ' + data.slice(0, firstFrameSize).join(' ')];
+  const length = data.length.toString(16).toUpperCase().padStart(2, '0');
+  const frames = [header + ' 10 ' + length + ' ' + data.slice(0, firstFrameSize).join(' ')];
   for (let offset = firstFrameSize, sequence = 1; offset < data.length; offset += nextFrameSize, sequence++) {
     frames.push(header + ' 2' + sequence + ' ' + data.slice(offset, offset + nextFrameSize).join(' '));
   }
   return frames.join('\r');
 }
+
+test('B78 BSI uses the secondary hardware reference already in its identification reply', async () => {
+  const bsi = phase2.ecus.find(({ id }) => id === 'BSI');
+  for (const [secondary, expected] of [['9819851480', 'B78_V10'], ['9999999999', undefined]]) {
+    const session = comparisonAdapter(({ command }) => command === '22F080'
+      ? additionalIdentityReply('652', '98091548800000' + secondary, undefined, 0) : undefined);
+    let result;
+    await scanPsaEcus(session, { ecus: [bsi] }, catalog.models, (_, value) => { result = value; }, { project: 'B78' });
+    assert.equal(result.identity.variant, expected);
+    assert.equal(result.identity.confidence, expected ? 'high' : 'ambiguous');
+    assert.deepEqual(session.commands.filter(command => !command.startsWith('AT')), ['22F080']);
+  }
+});
+
+test('B78 stabiliser resolves an ambiguous hardware reference only with a matching KWP edition reply', async () => {
+  const stabiliser = phase2.ecus.find(({ id }) => id === 'DMTR');
+  for (const [edition, expected] of [['06E4', 'B78_V1'], ['06D3', 'B78_V3'], ['FFFF', undefined], [undefined, undefined]]) {
+    const session = comparisonAdapter(({ command }) => ({
+      '81': '69C 03 C1 00 00', '82': '69C 01 C2',
+      '2180': identityCanFrames('69C', ['61', '80', '96', '74', '56', '67', '80', ...Array(17).fill('00')]),
+      '21FE': edition && identityCanFrames('69C', ['61', 'FE', ...Array(11).fill('00'), ...edition.match(/../g), ...Array(11).fill('00')]),
+    })[command]);
+    let result;
+    await scanPsaEcus(session, { ecus: [stabiliser] }, catalog.models, (_, value) => { result = value; }, { project: 'B78' });
+    assert.equal(result.state, 'detected');
+    assert.equal(result.identity.variant, expected);
+    assert.equal(result.identity.confidence, expected ? 'high' : 'ambiguous');
+    assert.deepEqual(session.commands.filter(command => !command.startsWith('AT')), ['81', '2180', '21FE', '82']);
+  }
+});
 
 test('identifies the B78 Phase 2 EDC17C60 on the shared CMM probe and reads faults only after a match', async () => {
   const cmm = phase2.ecus.find(({ id }) => id === 'CMM');
@@ -474,33 +555,6 @@ test('identifies the B78 Phase 2 EDC17C60 on the shared CMM probe and reads faul
   }
 });
 
-test('legacy extra B78 probes check each route once and require a matching part reference for each ECU', async () => {
-  const routes = additionalPsaRoutes(phase2, catalog.models, 'B78', 0);
-  assert.deepEqual(routes.map(({ requestId }) => requestId), ['730', '731', '6C1']);
-  assert.deepEqual(additionalPsaRoutes(phase2, catalog.models, 'B78').map(({ requestId }) => requestId), ['6C1']);
-  assert.deepEqual(additionalPsaRoutes({ ...phase2, id: 'phase1' }, catalog.models, 'B78'), []);
-  const session = comparisonAdapter(({ command, header, framing }) => {
-    if (command !== '22F080') return;
-    assert.equal(framing, 'variable');
-    return {
-      '730': ['9816172880', '9816172980'].map((reference) => additionalIdentityReply('710', reference)).join('\r'),
-      '731': additionalIdentityReply('711', '1234567890'),
-    }[header];
-  });
-  const results = [];
-  await scanAdditionalPsaRoutes(session, routes, catalog.models, 'B78', (result) => results.push(result));
-  assert.deepEqual(results.map(({ state }) => state), ['detected', 'unmatched', 'no-reply']);
-  assert.deepEqual(results[0].matches, [
-    { name: 'MOTED_UDS', reference: '9816172880' },
-    { name: 'MOTEV_UDS', reference: '9816172980' },
-  ]);
-  assert.match(additionalRouteRows(results)[1].value, /unconfirmed/);
-  assert.deepEqual(session.commands.filter((command) => !command.startsWith('AT')), Array(3).fill('22F080'));
-  assert.equal(session.commands.at(-1), 'ATTP0');
-  assert.ok(makePsaScan({ vehicle: 'B78', variant: phase2.label, variantId: phase2.id, adapter: 'Test',
-    firmware: '—', total: 1, ecus: [], outcome: 'stopped', time: 0, additionalRoutes: results }));
-});
-
 test('the regular B78 scan isolates the five missing ECUs and BPGA by selector', async () => {
   const replies = new Map([
     ['730/70', additionalIdentityReply('710', '9813167380', '70')],
@@ -513,24 +567,30 @@ test('the regular B78 scan isolates the five missing ECUs and BPGA by selector',
   const session = comparisonAdapter(({ command, header }) => {
     if (command.startsWith('ATCEA')) selector = command.slice(5);
     if (command === '22F080') return replies.get(header + '/' + selector);
+    if (command === '22D400') return '710 ' + selector + ' 04 62 D4 00 02';
   });
   const ecus = phase2.ecus.filter(ecu => ecu.models.some(link => link.extendedScanAddress));
   const results = new Map();
   await scanPsaEcus(session, { ecus }, catalog.models, (id, result) => results.set(id, result),
-    { project: 'B78', includeFaults: true, scanMode: 'compare-sessions' });
+    { project: 'B78', includeFaults: true });
   assert.deepEqual([...results].map(([id, result]) => [id, result.state]), [
     ['BPGA', 'no-reply'], ['CDPL', 'detected'], ['BAAS', 'detected'], ['ADDGO', 'detected'], ['ESV', 'detected'],
   ]);
   const wipers = results.get('ESV');
   assert.equal(wipers.modelKeys.length, 2);
-  assert.deepEqual(wipers.scenarios.map(attempt => [attempt.extendedAddress, attempt.state]), [['72', 'detected'], ['71', 'detected']]);
-  assert.deepEqual(session.commands.filter(command => !command.startsWith('AT')), Array(6).fill('22F080'));
+  assert.deepEqual(wipers.scenarios.map(attempt => [attempt.extendedAddress, attempt.state, attempt.identity.variant]),
+    [['72', 'detected', 'B78_V6'], ['71', 'detected', 'B78_V6']]);
+  assert.deepEqual(session.commands.filter(command => !command.startsWith('AT')), [
+    '22F080', '22F080', '22F080', '22F080', '22F080', '22D400', '22F080', '22D400',
+  ]);
   for (const address of ['75', '70', '7A', '41', '72', '71']) {
     const index = session.commands.indexOf('ATTA' + address);
-    assert.deepEqual(session.commands.slice(index, index + 7), [
+    const expected = [
       'ATTA' + address, 'ATCEA' + address, 'ATFCSD' + address + '300000', '22F080',
+      ...(['72', '71'].includes(address) ? ['22D400'] : []),
       'ATFCSD300000', 'ATCEA', 'ATTAF1',
-    ]);
+    ];
+    assert.deepEqual(session.commands.slice(index, index + expected.length), expected);
   }
 });
 
@@ -573,7 +633,7 @@ test('regular VCI identification requires the correct selector and part referenc
     });
     let result;
     await scanPsaEcus(session, { ecus }, catalog.models, (_, value) => { result = value; },
-      { project: 'B78', scanMode: 'compare-sessions' });
+      { project: 'B78' });
     assert.deepEqual(result.scenarios.map(({ state }) => state), [expected]);
     assert.deepEqual(result.modelKeys, []);
     assert.equal(session.commands.includes('22F080'), Boolean(prefix));
@@ -616,19 +676,6 @@ test('default scans probe each KWP candidate once and preserve handshake-only re
   assert.deepEqual(result.modelKeys, ['first', 'second']);
   assert.deepEqual(result.connectionProfiles.first, { framing: 'variable', session: '10C0' });
   assert.deepEqual(result.connectionProfiles.second, { framing: 'variable', session: '10C0' });
-});
-
-test('session comparison uses variable framing, including for unanswered ECUs', async () => {
-  for (const responds of [true, false]) {
-    const session = comparisonAdapter(({ command }) => responds ? ({
-      '22F0FE': '68D 04 62 F0 FE 01', '1003': '68D 02 50 03', '1001': '68D 02 50 01',
-    })[command] : undefined);
-    const result = await compareOne(session, extendedModel, { scanMode: 'compare-sessions' });
-    assert.deepEqual(result.scenarios.map(({ id }) => id), ['variable-default', 'variable-extended']);
-    assert.equal(result.state, responds ? 'detected' : 'no-reply');
-    assert.equal(session.commands.filter((command) => command === '22F0FE').length, responds ? 2 : 1);
-    assert.equal(session.commands.at(-1), 'ATTP0');
-  }
 });
 
 async function compareOne(session, model = extendedModel, options = {}) {

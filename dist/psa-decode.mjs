@@ -153,7 +153,22 @@ export function correlatePsaIdentity(links, models, replies, project) {
       }
     }
   }
-  if (matches.length === 1) return { confidence: 'high', ...matches[0] };
+  const resolved = links.flatMap(({ key, variantEvidence: rule }) => {
+    const candidates = matches.filter(candidate => candidate.key === key);
+    if (!rule || candidates.length < 2 || !candidates.every(({ variant }) => Object.hasOwn(rule.values, variant))) {
+      return candidates;
+    }
+    const values = new Set(replies.flatMap(({ request, data, modelKeys }) => {
+      if (request !== rule.request || !modelKeys?.includes(key)) return [];
+      const field = extract(rule, data)?.data;
+      return field ? [Array.from(field, hex).join('')] : [];
+    }));
+    if (values.size !== 1) return candidates;
+    const [value] = values;
+    const narrowed = candidates.filter(({ variant }) => rule.values[variant] === value);
+    return narrowed.length ? narrowed : candidates;
+  });
+  if (resolved.length === 1) return { confidence: 'high', ...resolved[0] };
   if (!matches.length) {
     const equipmentMatches = links.flatMap(({ key, equipmentReference }) => {
       if (!equipmentReference || !references.some(reference => reference.key === key)) return [];
@@ -176,8 +191,8 @@ export function correlatePsaIdentity(links, models, replies, project) {
       return { confidence: 'model', modelMatch: equipmentMatches[0], references, matches };
     }
   }
-  return { confidence: matches.length ? 'ambiguous' : references.length ? 'unmatched' : 'responding',
-    references, matches };
+  return { confidence: resolved.length ? 'ambiguous' : references.length ? 'unmatched' : 'responding',
+    references, matches: resolved };
 }
 
 export function identifiedPsaModelKey(identity) {

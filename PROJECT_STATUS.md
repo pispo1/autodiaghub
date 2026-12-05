@@ -17,9 +17,9 @@ The B78 Phase 2 comparison trace from the `IOS-Vlink` BLE adapter reporting ELM3
 - [x] Replay the captured instrument cluster replies and verify that the existing scan selects CIROCCO from its equipment reference. Confirmed automatic selection and the unresolved software variant in simulated mobile Chrome.
 - [ ] Verify EDC17C60 parameter and DTC reads on the target vehicle.
 
-## GPC extended routing — 2026-12-05
+## B78 extended CAN routing — 2026-12-05
 
-- [x] Query the B78 family records for the wiper, rain sensor, additive pump, tailgate sensor, and BPGA target selectors. Cross-check the address columns against the live VCI trace.
+- [x] Validate B78 extended CAN routing for the wipers, rain sensor, additive pump, and tailgate sensor. Include the BPGA route, which gave no reply.
 - [x] Verify that the captured DiagBox identification payloads for all five missing ECUs match the pinned model definitions without requiring a unique software variant.
 - [x] Simulate the six separate probes, their adapter setup and cleanup, and replay for the current and earlier route layouts.
 - [x] Verify separate wiper identities and selector labels in simulated mobile Chrome, and replay the earlier B78 hardware capture from raw exchanges.
@@ -41,6 +41,10 @@ The supplied B78 Phase 2 / Vgate iCar Pro 2S trace retains 10 automatic responde
 - [x] Simulate the VCI extended-address probe, including segmented reassembly, selector mismatch, setup rejection, adapter cleanup, and trace replay with and without VCI.
 - [x] Verify the VCI result in mobile Chrome and in the downloaded session trace using simulated BLE replies.
 - [x] Run **Check additional ECU routes** on the target B78 and review the returned references and session trace.
+- [x] Match all 26 DiagBox responders with the regular B78 Phase 2 scan. The alternate pump route added no detections, so remove the optional pass and its history and replay handling.
+- [x] Refine B78 Phase 2 variant identification for the BSI, voltage stabiliser, and both wipers. Tests cover matching values, unresolved variants, same-session KWP reads, and separate wiper selectors.
+- [ ] Confirm the stabiliser and wiper follow-up requests with AutoDiagHub on the car.
+- [x] Remove the forced UDS session comparison option and retain the documented extended-session fallback. Synthetic scans cover default-session success and extended-session fallback.
 - [x] Verify extended addressing on the Vgate iCar Pro 2S and check the VCI reply selector on the target B78.
 - [ ] Verify the faster default scan on the target vehicle with the same adapter and connection setup.
 - [x] Test AAS with variable framing and default-session identification separately from extended-session identification.
@@ -82,9 +86,12 @@ Validation for this change: all four synthetic test suites pass (`node --test`),
 - [x] Display the app version in the header and clear all saved readings after confirmation. Verified the version after an offline reload and both canceling and confirming deletion in simulated mobile Chrome.
 - [x] Read all advertised identifiers in the selected generic mode and download raw exchanges from newly saved OBD-II readings and PSA ECU snapshots.
 - [x] Download the latest adapter session with timestamped exchanges from all diagnostic sections.
+- [x] Remove the parking assistance preset from Raw diagnostic commands. The 84 automated tests passed, including raw command handling and PSA scans.
 - [x] Replay session files offline and save recovered readings, ECU snapshots, and scans to History.
 - [x] Browse recorded OBD-II and PSA operations in their diagnostic tabs, including per-ECU scan outcomes.
 - [x] Open responding ECUs directly, stop scans after the current ECU, save or export complete and partial scans, and compare saved scans of the same profile.
+- [x] Remember completed PSA scan responder lists by vehicle and variant, verify a reused ECU before live reads, and offer a full rescan.
+- [x] Verify unsaved scan reuse after an offline Chrome reload, variant isolation, one-ECU verification, full rescans, and clearing the reusable list with simulated BLE and serial adapters.
 - [x] Show diagnostic connector guidance by vehicle or architecture and remove cross-pin comparisons.
 - [x] Bundle four C4 Picasso profiles and their matched diagnostic definitions from a pinned PSA-RE revision.
 - [x] Include all 155 variants from the pinned PSA-RE vehicle catalog and label live scan coverage in the offline picker.
@@ -102,6 +109,8 @@ Validation for this change: all four synthetic test suites pass (`node --test`),
 - [ ] Validate additional ECU routes and representative captures before extending live scan coverage. Add decoders for mapped and multiplexed parameter layouts once verified samples are available.
 - [x] Bundle and display the six B78 Phase 2 definitions with conflicting CAN IDs for offline decoding.
 - [x] Add raw read-only command batches to the Adapter tab and verify command validation, session cleanup, and adapter restoration with simulated replies.
+- [x] Verify pasted `AT SP 6` aliases and continuation markers, preflight rejection of state-changing requests, and session cleanup with synthetic raw command batches.
+- [x] Verify raw reset, routine control, and UDS clear-all opt-in with synthetic replies. Check physical routing, pre-clear validation, a single clear, a follow-up read after a missing acknowledgement, and adapter restoration. Target vehicle and adapter testing is pending.
 - [x] Review the supplied parking-assistance trace showing positive variable-DLC session, identification, and closure replies; automated comparison validation is pending.
 - [ ] Verify the actual socket CAN IDs for the B78 Phase 2 steering-wheel controls, both front wipers, rain/light sensor, diesel additive pump, and touchscreen.
 - [ ] Match the target C4 Picasso to a bundled profile and verify its ECU reachability and read results in Safari with beacio.

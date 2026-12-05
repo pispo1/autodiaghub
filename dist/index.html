@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="brand">
       <span class="brand-mark" aria-hidden="true">AD</span> AutoDiagHub
-      <small id="app-version" class="app-version">v44</small>
+      <small id="app-version" class="app-version">v53</small>
     </div>
     <div class="cache-controls">
       <span id="offline" class="offline" role="status">Checking offline availability…</span>
@@ -71,11 +71,15 @@
         <form id="adapter-command-form" class="psa-controls">
           <div class="field">
             <label for="adapter-command-input">Commands</label>
-            <p id="adapter-command-help">Paste one command per line for one ECU. Put adapter settings first. Supports CAN setup, diagnostic sessions, and reads.</p>
+            <p id="adapter-command-help">Paste one command per line for one ECU. Put adapter settings first. CAN setup, diagnostic sessions, and reads are available by default.</p>
             <textarea id="adapter-command-input" aria-describedby="adapter-command-help" rows="8" maxlength="2048" autocomplete="off" autocapitalize="off" spellcheck="false" required></textarea>
           </div>
+          <label class="checkbox-row">
+            <input id="adapter-command-allow-state-changes" type="checkbox" autocomplete="off" aria-describedby="adapter-command-warning">
+            Allow ECU changes for this run
+          </label>
+          <p id="adapter-command-warning"><strong>Warning.</strong> Routines can move components or change stored ECU data. Resets can temporarily interrupt ECU operation. Clearing faults can permanently erase trouble codes and freeze-frame data. Park the vehicle and verify the ECU address and commands before running the batch.</p>
           <div class="actions">
-            <button id="adapter-command-example" type="button">Load parking assistance example</button>
             <button id="adapter-command-run" class="primary" type="submit" disabled>Run commands</button>
           </div>
         </form>
@@ -155,13 +159,9 @@
             <a id="psa-pinout-source" class="source-links" hidden>Pinout reference</a>
           </div>
           <div id="psa-scan-options" class="psa-controls">
-            <label class="checkbox-row"><input id="psa-compare-scenarios" type="checkbox"> Compare UDS sessions</label>
-            <p>Scans use variable framing. Enable comparison to check the documented extended UDS session even after a default-session reply.</p>
             <label class="checkbox-row"><input id="psa-include-faults" type="checkbox"> Include fault codes where the ECU model is unambiguous</label>
-            <label id="psa-additional-choice" class="checkbox-row" hidden>
-              <input id="psa-additional-routes" type="checkbox"> Check additional ECU routes
-            </label>
             <div class="actions">
+              <button id="psa-reuse-scan" type="button" hidden disabled>Reuse last scan</button>
               <button id="psa-scan" class="primary" type="button" disabled>Scan ECUs</button>
               <button id="psa-stop-scan" type="button" hidden>Stop after current ECU</button>
             </div>
@@ -178,10 +178,6 @@
             </div>
             <p id="psa-filter-status" class="read-status" role="status"></p>
             <ul id="psa-responders"></ul>
-          </div>
-          <div id="psa-additional-results" class="psa-controls" hidden>
-            <h2>Additional ECU routes</h2>
-            <dl id="psa-additional-values" hidden></dl>
           </div>
           <div id="psa-scan-save-actions" class="actions" hidden>
             <button id="psa-save-scan" type="button">Save scan</button>

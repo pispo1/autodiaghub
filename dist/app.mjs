@@ -2,7 +2,7 @@ import { chooseAdapter, openAdapter } from './ble.mjs';
 import { openSerialAdapter } from './serial.mjs';
 import { readAdapterHealth, readVehicleHealth } from './obd.mjs';
 import { identifierName, modes, readGeneralOBD } from './modes.mjs';
-import { clearSavedReadings, compareScans, deleteReading, historyBackupFile, importHistoryBackup, listReadings, makeReading, rawExchangeFile, saveReading,
+import { clearSavedReadings, compareScans, deleteReading, hasReusablePsaScans, historyBackupFile, importHistoryBackup, listReadings, makeReading, rawExchangeFile, saveReading,
   scanBaselines, scanRows, scanSummary, traceSession, trendFor } from './history.mjs';
 import { runCanCommandBatch } from './psa.mjs';
 import { identifiedPsaModelKey } from './psa-decode.mjs';
@@ -33,7 +33,7 @@ const refreshButton = element('refresh-app');
 const sessionDownload = element('session-download');
 const commandInput = element('adapter-command-input');
 const commandRun = element('adapter-command-run');
-const commandExample = element('adapter-command-example');
+const commandAllowStateChanges = element('adapter-command-allow-state-changes');
 const commandOutput = element('adapter-command-output');
 const historyMode = element('history-mode');
 const historyEcu = element('history-ecu');
@@ -133,7 +133,8 @@ function renderControls() {
   element('vehicle-status').hidden = !session;
   health.disabled = busy || !session;
   commandRun.disabled = busy || !session;
-  commandExample.disabled = commandInput.disabled = busy;
+  commandAllowStateChanges.disabled = commandRun.disabled;
+  commandInput.disabled = busy;
   refreshButton.disabled = busy || closing || !offlineRegistration;
   renderSessionTrace();
   const mode = currentMode();
@@ -203,6 +204,7 @@ function showDisconnected(endedSession, error) {
   latestSessionTrace.endedAt = new Date().toISOString();
   latestSessionTrace.endReason = error?.message || 'Disconnected by user';
   session = undefined;
+  commandAllowStateChanges.checked = false;
   closing = true;
   endedSession.close().finally(() => {
     closing = false;
@@ -250,17 +252,12 @@ async function runOperation(target, pendingMessage, operation) {
   }
 }
 
-commandExample.addEventListener('click', () => {
-  commandInput.value = [
-    'AT SH 75D', 'AT CRA 65D', 'AT FC SH 75D', 'AT FC SM 1', 'AT V0', '10 03', '22 F0 80', '10 01',
-  ].join('\n');
-  commandInput.focus();
-});
-
 element('adapter-command-form').addEventListener('submit', (event) => {
   event.preventDefault();
   if (commandRun.disabled) return;
   const input = commandInput.value;
+  const allowStateChanges = commandAllowStateChanges.checked;
+  commandAllowStateChanges.checked = false;
   commandOutput.replaceChildren();
   commandOutput.hidden = true;
   runOperation('adapter-command-status', 'Running raw diagnostic commands…', async (active) => {
@@ -268,7 +265,7 @@ element('adapter-command-form').addEventListener('submit', (event) => {
       const reply = response?.replace(/\r\n?/g, '\n').trim();
       commandOutput.append(['> ' + command, reply, error].filter(Boolean).join('\n') + '\n\n');
       commandOutput.hidden = false;
-    });
+    }, { allowStateChanges });
     status('adapter-command-status', 'Command sequence complete. Replies are in the session trace.', 'ready');
   });
 });
@@ -623,6 +620,8 @@ function showScanComparison() {
   status('history-compare-status', message);
 }
 
+let hasCachedScans = false;
+
 function renderHistory(preferred = selectedHistoryKey) {
   const matchingMode = savedReadings.filter(({ modeId }) => !historyMode.value || modeId === historyMode.value);
   const ecus = [...new Set(matchingMode.map(({ ecu }) => ecu).filter(Boolean))].sort((a, b) => a.localeCompare(b));
@@ -661,7 +660,8 @@ function renderHistory(preferred = selectedHistoryKey) {
   }
   historyList.hidden = !filtered.length;
   element('history-controls').hidden = savedReadings.length === 0;
-  element('history-clear').disabled = element('history-export').disabled = savedReadings.length === 0;
+  element('history-clear').disabled = !savedReadings.length && !hasCachedScans;
+  element('history-export').disabled = !savedReadings.length;
   status('history-status', filtered.length ? '' :
     savedReadings.length ? 'No saved readings match these filters.' : 'No saved readings yet.');
   showSavedReading();
@@ -670,12 +670,15 @@ function renderHistory(preferred = selectedHistoryKey) {
 function loadHistory(preferred) {
   try {
     savedReadings = listReadings(localStorage);
+    hasCachedScans = hasReusablePsaScans(localStorage);
     renderHistory(preferred);
   } catch {
     savedReadings = [];
+    hasCachedScans = false;
     renderHistory();
     status('history-status', 'Browser storage is unavailable.', 'error');
   }
+  psaView?.refreshScanReuse(savedReadings);
   psaView?.showEcuHistory();
 }
 
@@ -1005,7 +1008,7 @@ element('history-export').addEventListener('click', () => {
 const historyFile = element('history-file');
 const historyImport = element('history-import');
 element('history-clear').addEventListener('click', () => {
-  if (!window.confirm('Delete all saved OBD-II readings, PSA ECU snapshots, and ECU scans from this browser? This cannot be undone.')) return;
+  if (!window.confirm('Delete all saved OBD-II readings, PSA ECU snapshots, and reusable and saved scans from this browser? This cannot be undone.')) return;
   try {
     clearSavedReadings(localStorage);
     historyMode.value = '';
@@ -1093,7 +1096,8 @@ element('delete-reading').addEventListener('click', () => {
 });
 loadHistory();
 restoreSessionTrace();
-psaView = mountPsaView({ element, status, renderValues, runOperation, persistReading, downloadFile, reportVehicleReply, renderReadTime });
+psaView = mountPsaView({ element, status, renderValues, runOperation, persistReading, downloadFile, reportVehicleReply,
+  renderReadTime, onReusableScanSaved: loadHistory });
 
 const sectionNav = element('section-nav');
 const sectionButtons = [...sectionNav.querySelectorAll('button')];

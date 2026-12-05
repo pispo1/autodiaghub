@@ -1,7 +1,7 @@
-import { additionalRouteRows, listReadings, makePsaReading, makePsaScan, rawExchangeFile,
-  scanStateLabels, scanSummary, traceSession } from './history.mjs';
-import { additionalPsaRoutes, availablePsaParameters, clearPsaDtcs, ecuIdentificationIds, formatHex,
-  readPsaDtcs, readPsaParameters, scanAdditionalPsaRoutes, scanPsaEcus, psaConnectionLabel,
+import { latestReusablePsaScan, listReadings, makePsaReading, makePsaScan, rawExchangeFile,
+  saveReusablePsaScan, scanStateLabels, scanSummary, traceSession } from './history.mjs';
+import { availablePsaParameters, clearPsaDtcs, ecuIdentificationIds, formatHex,
+  readPsaDtcs, readPsaParameters, scanPsaEcus, psaConnectionLabel,
   psaModelForRoute, psaScanRouteVersion } from './psa.mjs';
 import { correlatePsaIdentity, decodePsaReply, definitionPath, identifiedPsaModelKey } from './psa-decode.mjs';
 
@@ -97,7 +97,7 @@ export function diagnosticPinout(vehicleCode, { id, architecture }) {
   return { text: 'No documented pinout is available in the app for this variant. Check the vehicle wiring diagram.' };
 }
 
-export function mountPsaView({ element, status, renderValues, runOperation, persistReading, downloadFile, reportVehicleReply, renderReadTime }) {
+export function mountPsaView({ element, status, renderValues, runOperation, persistReading, downloadFile, reportVehicleReply, renderReadTime, onReusableScanSaved }) {
   const section = element('psa-section');
   const vehiclePicker = element('psa-vehicle');
   const vehicleSearch = element('psa-vehicle-search');
@@ -105,9 +105,8 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   const ecuPicker = element('psa-ecu');
   const modelPicker = element('psa-model');
   const scanButton = element('psa-scan');
+  const reuseButton = element('psa-reuse-scan');
   const includeFaults = element('psa-include-faults');
-  const compareScenarios = element('psa-compare-scenarios');
-  const checkAdditionalRoutes = element('psa-additional-routes');
   const stopScan = element('psa-stop-scan');
   const progress = element('psa-progress');
   const responderList = element('psa-responders');
@@ -135,6 +134,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   let loading = false;
   let pendingReading;
   let pendingScan;
+  let lastScan;
   let scanning = false;
   let stopRequested = false;
   let dtcsRead = false;
@@ -142,6 +142,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   let previousConnection = false;
   let resultFilter = 'detected';
   let captureVariant;
+  const scanDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
   const parameterPicker = mountReadPicker({
     details: 'psa-parameter-details', field: 'psa-parameter-field', search: 'psa-parameter-search',
     list: 'psa-parameters', count: 'psa-parameter-count', selected: 'psa-selected-count',
@@ -207,17 +208,21 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     connected = isConnected;
     busy = isBusy;
     scanButton.disabled = !connected || busy || !selectedVariant?.scanAvailable;
+    scanButton.textContent = lastScan || results.size ? 'Force full rescan' : 'Scan ECUs';
+    reuseButton.hidden = !lastScan?.ids.length;
+    reuseButton.disabled = busy || reuseButton.hidden || verifiedEcus.size > 0;
     parameterPicker.update();
     configPicker.update();
     const result = results.get(ecuPicker.value);
     retryButton.hidden = !result || (result.state === 'detected' && verifiedEcus.has(ecuPicker.value));
     retryButton.disabled = !connected || busy || retryButton.hidden;
+    retryButton.textContent = result?.state === 'detected' ? 'Verify this ECU' : 'Retry this ECU';
     identifyButton.disabled = !connected || busy || !canRead();
     dtcButton.disabled = !connected || busy || !canRead() || !currentModel()?.readDtcs;
     clearButton.disabled = dtcButton.disabled || !dtcsRead || !currentModel()?.clearDtcs;
     clearButton.hidden = !dtcsRead || !currentModel()?.clearDtcs;
     confirmClear.disabled = clearButton.disabled;
-    for (const picker of [vehiclePicker, vehicleSearch, ecuPicker, modelPicker, includeFaults, compareScenarios, checkAdditionalRoutes]) {
+    for (const picker of [vehiclePicker, vehicleSearch, ecuPicker, modelPicker, includeFaults]) {
       picker.disabled = busy;
     }
     for (const button of responderList.querySelectorAll('button')) button.disabled = busy;
@@ -229,9 +234,23 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
 
   function currentStatus(ecu) {
     const result = results.get(ecu.id);
+    if (result?.state === 'detected') {
+      return verifiedEcus.has(ecu.id) ? 'Verified on this connection' : 'Last seen ' + scanDate.format(result.lastSeen);
+    }
     if (result) return scanStateLabels[result.state];
     if (!ecu.models.length && ecu.referenceModels?.length) return 'Offline definitions · CAN addresses conflict';
     return ecu.models.length ? 'Ready to scan' : 'Catalog only';
+  }
+
+  function refreshScanReuse(readings) {
+    lastScan = undefined;
+    if (!selectedVariant?.scanAvailable) return;
+    try {
+      lastScan = latestReusablePsaScan(localStorage, vehiclePicker.value, selectedVariant.id, readings);
+    } catch {
+      // Scanning still works without browser storage.
+    }
+    update(connected, busy);
   }
 
   function mountReadPicker(ids, group) {
@@ -515,19 +534,18 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     ecuTitle.textContent = ecu.name;
     const result = results.get(ecu.id);
     const metadata = [
-      currentStatus(ecu),
       ecu.networks.join(', '),
       ecu.optional ? 'Optional equipment' : '',
       ecu.modelNames.length ? 'Catalog models ' + ecu.modelNames.join(', ') : '',
     ].filter(Boolean);
     element('psa-ecu-info').textContent = metadata.join(' · ');
-    status('psa-ecu-response', result?.state === 'detected'
-      ? verifiedEcus.has(ecu.id) ? 'Responded' : 'Responded on previous connection'
-      : result ? currentStatus(ecu) : '', result?.state === 'detected' ? 'ready' : 'idle');
+    status('psa-ecu-response', result ? currentStatus(ecu) : '',
+      result?.state === 'detected' && verifiedEcus.has(ecu.id) ? 'ready' : 'idle');
 
     const selection = modelPicker.value;
     modelPicker.replaceChildren();
-    const liveModels = result?.state === 'detected' ? ecu.models.filter(({ key }) => result.modelKeys.includes(key)) : ecu.models;
+    const liveModels = result?.state === 'detected' && verifiedEcus.has(ecu.id)
+      ? ecu.models.filter(({ key }) => result.modelKeys.includes(key)) : ecu.models;
     const eligible = [...liveModels, ...(ecu.referenceModels || [])];
     modelPicker.add(new Option('Choose an ECU definition', ''));
     for (const model of eligible) {
@@ -545,8 +563,6 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   }
 
   function reset() {
-    element('psa-additional-results').hidden = true;
-    renderValues(element('psa-additional-values'));
     results.clear();
     referenceRows.clear();
     verifiedEcus.clear();
@@ -567,7 +583,12 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     dtcsRead = false;
     previousConnection = true;
     hideConfirmation();
-    if (results.get(ecuPicker.value)?.state === 'detected') status('psa-ecu-response', 'Responded on previous connection');
+    if (selectedVariant) {
+      for (const ecu of selectedVariant.ecus) catalogRows.get(ecu.id).textContent = currentStatus(ecu);
+      const ecu = currentEcu();
+      if (ecu && results.get(ecu.id)?.state === 'detected') status('psa-ecu-response', currentStatus(ecu));
+      renderScanResults();
+    }
   }
 
   function renderScanResults() {
@@ -591,7 +612,8 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
       }
       const matchedModels = ecu.models.flatMap(({ key, name }) =>
         identities.has(key) ? [[name, identities.get(key)].filter(Boolean).join(' · ')] : []);
-      button.textContent = [ecu.name, ...matchedModels].join(' · ');
+      button.textContent = [ecu.name, ...matchedModels,
+        ...(result.state === 'detected' ? [currentStatus(ecu)] : [])].join(' · ');
       item.append(button);
       responderList.append(item);
     }
@@ -606,7 +628,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
 
   function storeScanResult(ecu, result) {
     for (const { key } of ecu.models) referenceRows.delete(key);
-    results.set(ecu.id, result);
+    results.set(ecu.id, { ...result, lastSeen: Date.now() });
     verifiedEcus.add(ecu.id);
     catalogRows.get(ecu.id).textContent = currentStatus(ecu);
     if (result.state === 'detected' || result.state === 'rejected') reportVehicleReply();
@@ -621,9 +643,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     }
     const vehicle = catalog.vehicles.find(({ code }) => code === vehiclePicker.value);
     selectedVariant = vehicle?.variants.find(({ id }) => id === variantPicker.value);
-    checkAdditionalRoutes.checked = false;
-    const project = vehicle?.source.split('/').pop().replace(/\.yml$/, '');
-    element('psa-additional-choice').hidden = !additionalPsaRoutes(selectedVariant, catalog.models, project).length;
+    refreshScanReuse();
     pendingScan = undefined;
     element('psa-scan-save-actions').hidden = true;
     progress.hidden = true;
@@ -742,7 +762,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   vehicleSearch.addEventListener('input', () => showVehicles());
   vehiclePicker.addEventListener('change', () => selectVehicle());
   variantPicker.addEventListener('change', selectVariant);
-  ecuPicker.addEventListener('change', showEcu);
+  ecuPicker.addEventListener('change', openEcu);
   modelPicker.addEventListener('change', showModel);
   element('psa-definition-details').addEventListener('toggle', () => {
     if (element('psa-definition-details').open && !element('psa-definition-list').children.length) showDefinitions();
@@ -787,14 +807,12 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     reset();
     const variant = selectedVariant;
     const project = currentProject();
-    const extraRoutes = checkAdditionalRoutes.checked ? additionalPsaRoutes(variant, catalog.models, project) : [];
     const total = variant.ecus.filter(({ models }) => models.length).length;
     const report = {
       vehicle: vehiclePicker.value, variant: variant.label, variantId: variant.id,
       adapter: element('adapter-id').textContent, firmware: element('firmware').textContent,
-      includeFaults: includeFaults.checked, scanMode: selectedScanMode(), total, ecus: [], time: Date.now(),
+      includeFaults: includeFaults.checked, scanMode: 'variable', total, ecus: [], time: Date.now(),
     };
-    if (extraRoutes.length) report.additionalRoutes = [];
     pendingScan = undefined;
     element('psa-scan-save-actions').hidden = true;
     status('psa-scan-save-status', '');
@@ -806,8 +824,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     progress.value = 0;
     progress.hidden = false;
     runOperation('psa-status', 'Scanning ECUs…', async (session) => {
-      status('psa-status', (report.scanMode === 'compare-sessions' ? 'Comparing UDS sessions' : 'Scanning ECUs') +
-        ' · ' + scanSummary(report));
+      status('psa-status', 'Scanning ECUs · ' + scanSummary(report));
       const traced = traceSession(session, { timestamped: true });
       let nextExchange = 0;
       let outcome = 'interrupted';
@@ -822,17 +839,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
           status('psa-status', (stopRequested ? 'Stopping · ' : '') + scanSummary(report));
         }, { shouldStop: () => stopRequested, includeFaults: report.includeFaults, project,
           scanMode: report.scanMode });
-        if (extraRoutes.length && !stopRequested && connected) {
-          status('psa-status', 'Checking additional ECU routes…');
-          await scanAdditionalPsaRoutes(traced, extraRoutes, catalog.models, project, (result) => {
-            report.additionalRoutes.push({ ...result, exchangeStart: nextExchange, exchangeEnd: traced.exchanges.length });
-            nextExchange = traced.exchanges.length;
-            if (!connected) return;
-            element('psa-additional-results').hidden = false;
-            renderValues(element('psa-additional-values'), additionalRouteRows(report.additionalRoutes));
-          }, () => stopRequested || !connected);
-        }
-        outcome = report.ecus.length === total && (report.additionalRoutes?.length ?? 0) === extraRoutes.length ? 'complete' : 'stopped';
+        outcome = report.ecus.length === total ? 'complete' : 'stopped';
         if (connected) {
           showEcu();
           status('psa-status', (outcome === 'stopped' ? 'Stopped · ' : 'Scan complete · ') + scanSummary(report), 'ready');
@@ -846,6 +853,14 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
         stopScan.hidden = true;
         if (traced.exchanges.length) {
           pendingScan = makePsaScan({ ...report, outcome, exchanges: traced.exchanges });
+          if (pendingScan && outcome === 'complete') {
+            try {
+              saveReusablePsaScan(localStorage, pendingScan);
+              onReusableScanSaved();
+            } catch {
+              // Keep the live result available when browser storage is full or unavailable.
+            }
+          }
           saveScan.disabled = false;
           downloadScan.hidden = !pendingScan;
           element('psa-scan-save-actions').hidden = !pendingScan;
@@ -855,29 +870,52 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     });
   });
 
+  reuseButton.addEventListener('click', () => {
+    if (reuseButton.disabled) return;
+    reset();
+    for (const ecu of selectedVariant.ecus) {
+      if (!ecu.models.length || !lastScan.ids.includes(ecu.id)) continue;
+      results.set(ecu.id, { state: 'detected', modelKeys: [], lastSeen: lastScan.time });
+      catalogRows.get(ecu.id).textContent = currentStatus(ecu);
+    }
+    progress.hidden = true;
+    renderScanResults();
+    status('psa-status', results.size ? 'Last seen ' + scanDate.format(lastScan.time) +
+      ' · Open an ECU to verify it on this connection.' : 'The last scan has no responders in the current catalog.');
+    update(connected, busy);
+  });
+
+  function openEcu() {
+    showEcu();
+    if (results.get(ecuPicker.value)?.state === 'detected' && !verifiedEcus.has(ecuPicker.value)) retryEcu();
+  }
+
   responderList.addEventListener('click', ({ target }) => {
     const id = target.closest('button[data-ecu]')?.dataset.ecu;
     if (!id || busy) return;
     ecuPicker.value = id;
-    showEcu();
+    openEcu();
     if (results.get(id)?.state === 'rejected') element('psa-ecu-details').open = true;
     ecuTitle.focus();
     ecuTitle.scrollIntoView({ block: 'start' });
   });
 
-  retryButton.addEventListener('click', () => {
+  function retryEcu() {
     if (retryButton.disabled) return;
     const ecu = currentEcu();
+    const verifyingPreviousResult = results.get(ecu.id)?.state === 'detected' && !verifiedEcus.has(ecu.id);
     runOperation('psa-retry-status', 'Checking ' + ecu.name + '…', async (session) => {
       await scanPsaEcus(session, { ecus: [ecu] }, catalog.models, (_, result) => {
         if (!connected) return;
         resultFilter = result.state;
         storeScanResult(ecu, result);
+        if (verifyingPreviousResult) modelPicker.value = '';
         showEcu();
-        status('psa-retry-status', scanStateLabels[result.state], result.state === 'detected' ? 'ready' : 'idle');
-      }, { project: currentProject(), scanMode: selectedScanMode() });
+        status('psa-retry-status', result.state === 'detected' ? '' : scanStateLabels[result.state]);
+      }, { project: currentProject() });
     });
-  });
+  }
+  retryButton.addEventListener('click', retryEcu);
 
   stopScan.addEventListener('click', () => {
     if (!scanning || stopRequested) return;
@@ -1021,21 +1059,16 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     }
   });
 
-  function selectedScanMode() {
-    return compareScenarios.checked ? 'compare-sessions' : 'variable';
-  }
-
   function traceContext(includeEcu) {
     const context = { vehicle: vehiclePicker.value, variant: variantPicker.value };
     if (!includeEcu) {
-      context.scanMode = selectedScanMode();
+      context.scanMode = 'variable';
       context.scanRouteVersion = psaScanRouteVersion;
-      if (checkAdditionalRoutes.checked) context.checkAdditionalRoutes = true;
     }
     if (includeEcu && ecuPicker.value) context.ecu = ecuPicker.value;
     if (includeEcu && modelPicker.value) context.model = modelPicker.value;
     return context;
   }
 
-  return { update, disconnectSession, traceContext, showEcuHistory };
+  return { update, disconnectSession, traceContext, showEcuHistory, refreshScanReuse };
 }

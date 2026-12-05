@@ -1,4 +1,5 @@
 const keyPrefix = 'autodiaghub:reading:v1:';
+const scanReusePrefix = 'autodiaghub:psa-last-scan:v1:';
 const backupFormat = 'autodiaghub-history';
 const hexByte = /^[0-9A-F]{2}$/;
 const codePattern = /^[PCBU][0-3][0-9A-F]{3}$/;
@@ -19,26 +20,9 @@ const validScenario = attempt => validConnectionProfile(attempt) && typeof attem
   optionalText(attempt.error) && (attempt.rejected === undefined ||
     (Number.isInteger(attempt.rejected) && attempt.rejected >= 0 && attempt.rejected <= 255));
 
-const additionalRouteStates = {
-  detected: 'Reference matched', unmatched: 'Reply received · reference unconfirmed', rejected: scanStateLabels.rejected,
-  invalid: scanStateLabels.invalid, 'no-reply': scanStateLabels['no-reply'],
-  unsupported: 'Adapter rejected route setup', error: 'Route check interrupted',
-};
-
-function validAdditionalRoute(route) {
-  return typeof route?.requestId === 'string' && typeof route.responseId === 'string' &&
-    typeof route.request === 'string' && typeof route.state === 'string' && Object.hasOwn(additionalRouteStates, route.state) &&
-    (route.extendedAddress === undefined ||
-      (typeof route.extendedAddress === 'string' && /^[0-9A-F]{2}$/.test(route.extendedAddress))) &&
-    optionalText(route.note) && Array.isArray(route.names) && route.names.every((name) => typeof name === 'string') &&
-    Array.isArray(route.matches) && route.matches.every((match) => typeof match?.name === 'string' &&
-      typeof match.reference === 'string' && optionalText(match.variant));
-}
-
 function validScan(scan) {
   return [scan.vehicle, scan.variant, scan.variantId, scan.adapter, scan.firmware].every(value => typeof value === 'string') &&
-    [undefined, 'variable', 'compare-sessions', 'quick', 'compare', 'legacy'].includes(scan.scanMode) &&
-    (scan.additionalRoutes === undefined || (Array.isArray(scan.additionalRoutes) && scan.additionalRoutes.every(validAdditionalRoute))) &&
+    [undefined, 'variable', 'quick', 'compare', 'legacy'].includes(scan.scanMode) &&
     [undefined, '', '6/14', '3/8'].includes(scan.pinPair) && ['complete', 'stopped', 'interrupted'].includes(scan.outcome) &&
     Number.isInteger(scan.total) && scan.total > 0 && Array.isArray(scan.ecus) && scan.ecus.length <= scan.total &&
     scan.ecus.every(ecu => typeof ecu?.id === 'string' && typeof ecu.name === 'string' &&
@@ -114,7 +98,7 @@ export function scanSummary(scan) {
 }
 
 export function scanRows(scan) {
-  const rows = scan.ecus.flatMap(({ name, id, state, rejected, faults, faultError, scenarios = [] }) => [{
+  return scan.ecus.flatMap(({ name, id, state, rejected, faults, faultError, scenarios = [] }) => [{
     label: name + ' (' + id + ')',
     value: [scanStateLabels[state], rejected === undefined || state !== 'rejected' ? '' :
       'NRC $' + rejected.toString(16).toUpperCase().padStart(2, '0'),
@@ -127,16 +111,6 @@ export function scanRows(scan) {
       attempt.rejected === undefined ? '' : 'NRC $' + attempt.rejected.toString(16).toUpperCase().padStart(2, '0'),
       attempt.identity?.variant, attempt.error].filter(Boolean).join(' · '),
   }))]);
-  return rows.concat(additionalRouteRows(scan.additionalRoutes));
-}
-
-export function additionalRouteRows(routes = []) {
-  return routes.map(({ names, requestId, responseId, extendedAddress, request, state, matches, note }) => ({
-    label: [names.join(' / '), '$' + requestId + ' → $' + responseId,
-      extendedAddress && 'L' + extendedAddress, '$' + request].filter(Boolean).join(' · '),
-    value: [additionalRouteStates[state], ...matches.map(({ name, reference, variant }) =>
-      [name, reference, variant].filter(Boolean).join(' · ')), note].filter(Boolean).join(' · '),
-  }));
 }
 
 export function compareScans(previous, selected) {
@@ -224,11 +198,11 @@ export function saveReading(storage, reading) {
   return key;
 }
 
-function readingKeys(storage) {
+function readingKeys(storage, prefix = keyPrefix) {
   const keys = [];
   for (let index = 0; index < storage.length; index++) {
     const key = storage.key(index);
-    if (key?.startsWith(keyPrefix)) keys.push(key);
+    if (key?.startsWith(prefix)) keys.push(key);
   }
   return keys;
 }
@@ -246,6 +220,34 @@ export function listReadings(storage) {
     if (isReading(reading)) readings.push({ ...reading, key });
   }
   return readings.sort((a, b) => b.time - a.time || a.key.localeCompare(b.key));
+}
+
+const scanReuseKey = (vehicle, variantId) => scanReusePrefix + JSON.stringify([vehicle, variantId]);
+const reusableScan = ({ time, ecus }) => ({ time, ids: ecus.filter(ecu => ecu.state === 'detected').map(ecu => ecu.id) });
+
+export function saveReusablePsaScan(storage, scan) {
+  if (scan?.modeId !== 'PSA-SCAN' || scan.outcome !== 'complete') return;
+  const key = scanReuseKey(scan.vehicle, scan.variantId);
+  const existing = latestReusablePsaScan(storage, scan.vehicle, scan.variantId, []);
+  if (!existing || scan.time >= existing.time) storage.setItem(key, JSON.stringify(reusableScan(scan)));
+}
+
+export function latestReusablePsaScan(storage, vehicle, variantId, readings = listReadings(storage)) {
+  let cached;
+  try {
+    const data = JSON.parse(storage.getItem(scanReuseKey(vehicle, variantId)));
+    if (data && Number.isFinite(data.time) && Number.isFinite(new Date(data.time).getTime()) &&
+        Array.isArray(data.ids) && data.ids.every(id => typeof id === 'string')) cached = data;
+  } catch {
+    // A damaged or unavailable cache can be replaced by a completed history scan.
+  }
+  const saved = readings.find(scan => scan.modeId === 'PSA-SCAN' && scan.outcome === 'complete' &&
+    scan.vehicle === vehicle && scan.variantId === variantId);
+  return saved && (!cached || saved.time > cached.time) ? reusableScan(saved) : cached;
+}
+
+export function hasReusablePsaScans(storage) {
+  return readingKeys(storage, scanReusePrefix).length > 0;
 }
 
 export function historyBackupFile(storage, time = Date.now()) {
@@ -300,7 +302,7 @@ export function deleteReading(storage, key) {
 }
 
 export function clearSavedReadings(storage) {
-  for (const key of readingKeys(storage)) storage.removeItem(key);
+  for (const key of [...readingKeys(storage), ...readingKeys(storage, scanReusePrefix)]) storage.removeItem(key);
 }
 
 function liveSample({ modeId, batch, rows }) {
