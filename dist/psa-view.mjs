@@ -606,7 +606,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
 
   async function sampleDashboard() {
     if (!liveDashboard) return;
-    if (!connected || section.hidden || activeTab !== dashboardTab || document.hidden) {
+    if (!connected || section.hidden || element('psa-live').hidden || activeTab !== dashboardTab || document.hidden) {
       stopDashboard();
       updateDashboardControls();
       return;
@@ -1082,7 +1082,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   }
 
   async function loadCatalog() {
-    if (!section.open || catalog || loading) return;
+    if (section.hidden || element('psa-live').hidden || catalog || loading) return;
     loading = true;
     status('psa-source-status', 'Loading the PSA-RE vehicle catalog…');
     try {
@@ -1108,13 +1108,12 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     } catch {
       vehiclePicker.replaceChildren();
       catalog = undefined;
-      status('psa-source-status', 'The PSA-RE catalog could not load. Close and reopen PSA Diagnostics to retry.', 'error');
+      status('psa-source-status', 'The PSA-RE catalog could not load. Select PSA again to retry.', 'error');
     } finally {
       loading = false;
     }
   }
 
-  section.addEventListener('toggle', loadCatalog);
   vehicleProfilePicker.addEventListener('change', () => {
     activeProfile = profiles.find(({ id }) => id === vehicleProfilePicker.value);
     if (activeProfile) {
@@ -1548,6 +1547,6 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     return context;
   }
 
-  return { update, disconnectSession, traceContext, showEcuHistory, refreshScanReuse,
+  return { update, disconnectSession, traceContext, showEcuHistory, refreshScanReuse, loadCatalog,
     profileMetadata: () => catalog ? vehicleProfileMetadata(activeProfile) : undefined };
 }

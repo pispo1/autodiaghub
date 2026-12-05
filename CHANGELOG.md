@@ -4,6 +4,8 @@
 
 ### Changed
 
+- OBD-II, PSA, and History now open directly from the main navigation without repeated section headings.
+- Removed the repeated Adapter heading and compacted the mobile header so the version, cache status, and refresh control fit together.
 - Organised PSA Diagnostics into Vehicle, Scan, ECU, and Dashboard subtabs and tightened mobile spacing. Opening a scan result goes directly to its ECU.
 
 ### Fixed

@@ -971,8 +971,7 @@ function mountRecordedTab(section) {
   });
   action('live').addEventListener('click', () => {
     setRecordedMode(false);
-    const heading = element(section + '-section').querySelector('summary');
-    heading.focus();
+    element('nav-' + section).focus({ preventScroll: true });
   });
   return {
     show(preferred) {
@@ -995,6 +994,7 @@ function setRecordedMode(active) {
     element(section + '-recorded').hidden = !active;
     element(section + '-live').hidden = active;
   }
+  if (!active) psaView?.loadCatalog();
 }
 
 function browseRecordedTabs() {
@@ -1142,8 +1142,8 @@ function showSection(selected) {
     const panel = element(button.getAttribute('aria-controls'));
     button.setAttribute('aria-pressed', String(active));
     panel.hidden = !active;
-    if (active && panel instanceof HTMLDetailsElement) panel.open = true;
   }
+  psaView.loadCatalog();
 }
 function navigateSection(id) {
   const button = sectionButtons.find((item) => item.getAttribute('aria-controls') === id);

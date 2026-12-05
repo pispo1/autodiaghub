@@ -10,10 +10,10 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">
+    <h1 class="brand">
       <span class="brand-mark" aria-hidden="true">AD</span> AutoDiagHub
-      <small id="app-version" class="app-version">v60</small>
-    </div>
+      <small id="app-version" class="app-version">v62</small>
+    </h1>
     <div class="cache-controls">
       <span id="offline" class="offline" role="status">Checking offline availability…</span>
       <button id="refresh-app" type="button" disabled>Refresh app</button>
@@ -21,16 +21,15 @@
   </header>
   <nav id="section-nav" class="section-nav" aria-label="App sections" hidden>
     <div class="section-nav-buttons">
-      <button type="button" aria-controls="adapter-section" aria-pressed="true">Adapter</button>
-      <button type="button" aria-controls="obd-section" aria-pressed="false">OBD-II</button>
-      <button type="button" aria-controls="psa-section" aria-pressed="false">PSA</button>
-      <button type="button" aria-controls="reading-history" aria-pressed="false">History</button>
+      <button type="button" id="nav-adapter" aria-controls="adapter-section" aria-pressed="true">Adapter</button>
+      <button type="button" id="nav-obd" aria-controls="obd-section" aria-pressed="false">OBD-II</button>
+      <button type="button" id="nav-psa" aria-controls="psa-section" aria-pressed="false">PSA</button>
+      <button type="button" id="nav-history" aria-controls="reading-history" aria-pressed="false">History</button>
     </div>
   </nav>
   <main>
-    <section id="adapter-section" class="connection" aria-labelledby="connection-title">
+    <section id="adapter-section" class="connection" aria-labelledby="nav-adapter">
       <div>
-        <h1 id="connection-title">Vehicle diagnostics</h1>
         <p id="connection-status" role="status" data-tone="idle">Adapter disconnected</p>
         <p id="vehicle-status" class="read-status" role="status" hidden>Vehicle reply not yet checked</p>
       </div>
@@ -87,10 +86,9 @@
         <pre id="adapter-command-output" class="raw-exchange" aria-label="Command replies" hidden></pre>
       </details>
     </section>
-    <details class="panel reading-history" id="obd-section">
-        <summary>General OBD-II</summary>
-        <div id="obd-recorded" hidden></div>
-        <div id="obd-live" class="psa-controls">
+    <section class="panel diagnostic-page" id="obd-section" aria-labelledby="nav-obd" hidden>
+      <div id="obd-recorded" hidden></div>
+      <div id="obd-live" class="psa-controls">
         <div class="field">
           <label for="obd-mode">Service mode</label>
           <select id="obd-mode" aria-describedby="mode-description"></select>
@@ -127,13 +125,12 @@
           <button id="save-reading" type="button">Save reading</button>
         </div>
         <p id="save-status" class="read-status" role="status"></p>
-        </div>
-    </details>
-    <details class="panel reading-history" id="psa-section">
-      <summary>PSA Diagnostics</summary>
+      </div>
+    </section>
+    <section class="panel diagnostic-page" id="psa-section" aria-labelledby="nav-psa" hidden>
       <div id="psa-recorded" hidden></div>
       <div id="psa-live" class="psa-controls">
-        <p id="psa-source-status" class="read-status" role="status">Open to browse the offline PSA-RE vehicle catalog.</p>
+        <p id="psa-source-status" class="read-status" role="status"></p>
         <div id="psa-controls" class="psa-controls" hidden>
           <div id="psa-workspace-tabs" class="psa-workspace-tabs" role="tablist" aria-label="PSA workflows">
             <button type="button" role="tab" id="psa-tab-vehicle" aria-selected="true" aria-controls="psa-workspace-vehicle">Vehicle</button>
@@ -363,9 +360,8 @@
           </section>
         </div>
       </div>
-    </details>
-    <details class="panel reading-history" id="reading-history">
-      <summary>Saved readings</summary>
+    </section>
+    <section class="panel diagnostic-page" id="reading-history" aria-labelledby="nav-history" hidden>
       <div class="actions">
         <button id="history-import" type="button">Import history</button>
         <button id="history-export" type="button" disabled>Export history</button>
@@ -454,7 +450,7 @@
           <pre id="history-raw-text"></pre>
         </details>
       </div>
-    </details>
+    </section>
   </main>
   <template id="recorded-tab-template">
     <div class="psa-controls">
