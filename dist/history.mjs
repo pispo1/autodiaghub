@@ -73,6 +73,13 @@ function hasExchanges(exchanges) {
     (typeof exchange.response === 'string' || typeof exchange.error === 'string'));
 }
 
+export function faultExchangeText(exchanges, { exchangeStart, exchangeEnd }) {
+  if (!exchanges || !Number.isInteger(exchangeStart) || !Number.isInteger(exchangeEnd) ||
+      exchangeStart < 0 || exchangeEnd <= exchangeStart || exchangeEnd > exchanges.length) return '';
+  return exchanges.slice(exchangeStart, exchangeEnd).map(({ request, response, error, partialResponse }) =>
+    ['> ' + request, response || partialResponse, error].filter(Boolean).join('\n')).join('\n\n');
+}
+
 function validExplanations(explanations) {
   return Array.isArray(explanations) && explanations.every(item =>
     typeof item?.id === 'string' && typeof item.request === 'string' &&
@@ -164,7 +171,7 @@ export function respondingModules(ecu) {
       .map(identity => identity?.variant).filter(Boolean));
     const variantCheck = attempts.find(attempt => attempt.variantCheck?.state === 'matched')?.variantCheck ??
       attempts.find(attempt => attempt.variantCheck)?.variantCheck;
-    return { route, modelKey, identified, variant: identified && variants.size === 1 ? [...variants][0] : undefined,
+    return { route, modelKey, identified, candidates: [...candidates], variant: identified && variants.size === 1 ? [...variants][0] : undefined,
       variantCheck, attempts };
   });
 }
@@ -312,6 +319,10 @@ export function listReadings(storage) {
 
 const scanReuseKey = (vehicle, variantId, profileId) => scanReusePrefix +
   JSON.stringify(profileId ? [vehicle, variantId, profileId] : [vehicle, variantId]);
+
+export function deleteReusablePsaScan(storage, { vehicle, variantId, id }) {
+  storage.removeItem(scanReuseKey(vehicle, variantId, id));
+}
 const reusableScan = ({ time, ecus }) => ({ time, ids: ecus.filter(ecu => ecu.state === 'detected').map(ecu => ecu.id) });
 const isCompleteFullScan = (scan) => scan?.modeId === 'PSA-SCAN' && scan.outcome === 'complete' && scan.scope === undefined;
 

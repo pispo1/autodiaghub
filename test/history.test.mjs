@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  clearSavedReadings, compareScans, deleteReading, hasReusablePsaScans, historyBackupFile, importHistoryBackup,
+  clearSavedReadings, compareScans, deleteReading, deleteReusablePsaScan, hasReusablePsaScans, historyBackupFile, importHistoryBackup,
   latestReusablePsaScan, listReadings, makePsaDtcBatch, makePsaReading, makePsaScan, makeReading, rawExchangeFile, saveReading, saveReusablePsaScan,
   respondingModules, scanBaselines, scanRows, scanSummary, traceSession, trendFor,
 } from '../dist/history.mjs';
 import { createSessionTrace, readSessionTrace, saveSessionTrace, sessionTraceFile, sessionTraceKey } from '../dist/session-trace.mjs';
-import { activeVehicleProfileMetadata, addVehicleProfile, dashboardPreset, listVehicleProfiles, saveDashboardPreset,
+import { activeVehicleProfileMetadata, addVehicleProfile, dashboardPreset, deleteVehicleProfile, listVehicleProfiles,
+  renameVehicleProfile, saveDashboardPreset,
   vehicleProfileMetadata, vehicleSelectionKey } from '../dist/vehicle-profiles.mjs';
 
 function memoryStorage() {
@@ -49,6 +50,37 @@ test('named cars sharing a catalog profile keep scans, comparisons, and dashboar
   clearSavedReadings(storage);
   assert.equal(latestReusablePsaScan(storage, 'B78', 'phase2', [], blue.id), undefined);
   assert.deepEqual(dashboardPreset(storage, 'B78', 'phase2', blue.id), pins);
+});
+
+test('renaming preserves linked data and deleting a vehicle preserves saved history', () => {
+  const storage = memoryStorage();
+  const original = addVehicleProfile(storage, 'Original', 'B78', 'phase2');
+  const other = addVehicleProfile(storage, 'Other', 'B78', 'phase2');
+  const pins = [{ ecu: 'BECB', modelKey: 'example-model', parameter: 'C1' }];
+  for (const profile of [original, other]) {
+    const scan = makePsaScan({ ...vehicleProfileMetadata(profile), vehicle: 'B78', variantId: 'phase2',
+      variant: 'Phase 2', adapter: 'Test adapter', firmware: '—', total: 1, outcome: 'complete', time: 10,
+      ecus: [{ id: 'BECB', name: 'BECB', state: 'detected' }],
+    });
+    saveReusablePsaScan(storage, scan);
+    if (profile === original) saveReading(storage, scan);
+    saveDashboardPreset(storage, profile.vehicle, profile.variantId, profile.id, pins);
+  }
+  const saved = listReadings(storage);
+  const renamed = renameVehicleProfile(storage, original, ' Renamed ');
+  assert.deepEqual(renamed, { ...original, name: 'Renamed' });
+  assert.deepEqual(dashboardPreset(storage, 'B78', 'phase2', renamed.id), pins);
+  assert.deepEqual(latestReusablePsaScan(storage, 'B78', 'phase2', [], renamed.id), { time: 10, ids: ['BECB'] });
+
+  deleteReusablePsaScan(storage, renamed);
+  deleteVehicleProfile(storage, renamed);
+  assert.deepEqual(listVehicleProfiles(storage), [other]);
+  assert.deepEqual(dashboardPreset(storage, 'B78', 'phase2', renamed.id), []);
+  assert.deepEqual(dashboardPreset(storage, 'B78', 'phase2', other.id), pins);
+  assert.equal(latestReusablePsaScan(storage, 'B78', 'phase2', [], renamed.id), undefined);
+  assert.deepEqual(latestReusablePsaScan(storage, 'B78', 'phase2', [], other.id), { time: 10, ids: ['BECB'] });
+  assert.equal(saved.length, 1);
+  assert.deepEqual(listReadings(storage), saved);
 });
 
 test('preserves one fault-code batch and its raw exchanges in a history backup', () => {

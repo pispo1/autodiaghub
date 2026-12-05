@@ -33,6 +33,13 @@ export function addVehicleProfile(storage, name, vehicle, variantId) {
   return profile;
 }
 
+export function renameVehicleProfile(storage, profile, name) {
+  const updated = { ...profile, name: name.trim() };
+  if (!updated.name) throw new Error('Enter a vehicle name.');
+  storage.setItem(profilePrefix + profile.id, JSON.stringify(updated));
+  return updated;
+}
+
 export function vehicleProfileMetadata(profile) {
   return profile ? { vehicleProfileId: profile.id, vehicleProfileName: profile.name } : {};
 }
@@ -63,4 +70,9 @@ export function dashboardPreset(storage, vehicle, variantId, profileId) {
 
 export function saveDashboardPreset(storage, vehicle, variantId, profileId, pins) {
   storage.setItem(dashboardKey(vehicle, variantId, profileId), JSON.stringify(pins));
+}
+
+export function deleteVehicleProfile(storage, profile) {
+  storage.removeItem(dashboardKey(profile.vehicle, profile.variantId, profile.id));
+  storage.removeItem(profilePrefix + profile.id);
 }

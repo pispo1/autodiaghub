@@ -8,7 +8,7 @@ import { runCanCommandBatch } from './psa.mjs';
 import { identifiedPsaModelKey } from './psa-decode.mjs';
 import { mountPsaView, renderPsaExplanations } from './psa-view.mjs';
 import { psaReportFile, supportsPsaReport } from './psa-report.mjs';
-import { activeVehicleProfileMetadata } from './vehicle-profiles.mjs';
+import { activeVehicleProfileMetadata, listVehicleProfiles } from './vehicle-profiles.mjs';
 import { createSessionTrace, readSessionTrace, saveSessionTrace, sessionTraceFile, sessionTraceKey } from './session-trace.mjs';
 import { needsReplayCatalog, recoverReplayReading, replayDestination, replayDetectedRows, replayEntries, replayOperationName,
   replayPreview, replayRawText } from './session-replay.mjs';
@@ -509,8 +509,11 @@ scan.addEventListener('click', () => runScan('read'));
 discover.addEventListener('click', () => runScan('discover'));
 readAll.addEventListener('click', () => runScan('all'));
 
+let vehicleNames = new Map();
+const savedVehicleName = reading => vehicleNames.get(reading.vehicleProfileId) || reading.vehicleProfileName;
+
 function readingLabel(reading) {
-  const vehicle = reading.vehicleProfileName || reading.vehicle;
+  const vehicle = savedVehicleName(reading) || reading.vehicle;
   if (reading.modeId === 'PSA-LIVE') return [vehicle, reading.variant, 'Dashboard reading'].join(' · ');
   if (reading.modeId === 'PSA-DTCS') return [vehicle, reading.variant, 'Fault-code batch'].join(' · ');
   if (reading.modeId === 'PSA-SCAN') {
@@ -646,7 +649,7 @@ const historyVehicleKey = (reading) => reading.vehicleProfileId ? 'profile:' + r
 
 function renderHistory(preferred = selectedHistoryKey) {
   const previousVehicle = historyVehicle.value;
-  const vehicles = new Map(savedReadings.map(reading => [historyVehicleKey(reading), reading.vehicleProfileName || 'Unassigned readings']));
+  const vehicles = new Map(savedReadings.map(reading => [historyVehicleKey(reading), savedVehicleName(reading) || 'Unassigned readings']));
   historyVehicle.replaceChildren(new Option('All vehicles', ''),
     ...[...vehicles].map(([id, name]) => new Option(name, id)));
   if (vehicles.has(previousVehicle)) historyVehicle.value = previousVehicle;
@@ -699,10 +702,12 @@ function renderHistory(preferred = selectedHistoryKey) {
 function loadHistory(preferred) {
   try {
     savedReadings = listReadings(localStorage);
+    vehicleNames = new Map(listVehicleProfiles(localStorage).map(({ id, name }) => [id, name]));
     hasCachedScans = hasReusablePsaScans(localStorage);
     renderHistory(preferred);
   } catch {
     savedReadings = [];
+    vehicleNames = new Map();
     hasCachedScans = false;
     renderHistory();
     status('history-status', 'Browser storage is unavailable.', 'error');
@@ -1132,7 +1137,7 @@ element('delete-reading').addEventListener('click', () => {
 loadHistory();
 restoreSessionTrace();
 psaView = mountPsaView({ element, status, renderValues, runOperation, persistReading, downloadFile, reportVehicleReply,
-  renderReadTime, onReusableScanSaved: loadHistory });
+  renderReadTime, onHistoryChanged: loadHistory });
 
 const sectionNav = element('section-nav');
 const sectionButtons = [...sectionNav.querySelectorAll('button')];

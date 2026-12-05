@@ -152,7 +152,7 @@ async function recoverPsa(recorded, entry, catalog, time, adapter) {
     })) : [{ label: 'Trouble codes', value: 'No matching DTCs returned' }], time);
   }
   if (entry.name !== 'Reading ECU identification' &&
-      !/^Reading \d+ selected (?:parameters|configuration records)$/.test(entry.name)) return null;
+      !/^Reading (?:\d+ selected|all \d+) (?:parameters|configuration records)$/.test(entry.name)) return null;
   const requestPattern = model.protocol === 'UDS' ? /^22([0-9A-F]{4})$/ : /^21([0-9A-F]{2})$/;
   const ids = entry.exchanges.flatMap(({ request }) => requestPattern.exec(request)?.slice(1) ?? []);
   const batch = await readPsaParameters(recorded, model, ids);

@@ -751,6 +751,24 @@ function modelDtcServices(model) {
   return dtcServices[model.protocol];
 }
 
+export function sharedPsaDtcModel(models) {
+  const first = models[0];
+  if (!first) return;
+  const signature = model => {
+    const profile = model?.connectionProfile;
+    if (!profile || !model.readDtcs || model.identificationOnly || model.extendedAddress ||
+        !Object.hasOwn(dtcServices, model.protocol) ||
+        !psaScanScenarios(model).some(({ framing, session }) =>
+          framing === profile.framing && session === profile.session)) return;
+    return JSON.stringify([model.requestId, model.responseId, model.protocol, model.kwpSession,
+      profile.framing, profile.session, model.services?.includes('3E') === true]);
+  };
+  const expected = signature(first);
+  if (expected && models.every(model => signature(model) === expected)) {
+    return { ...first, dtcs: {}, clearDtcs: false };
+  }
+}
+
 async function readTargetDtcs(session, model) {
   const { read } = modelDtcServices(model);
   const response = await requestRead(session, model, read);
@@ -781,8 +799,9 @@ export async function readPsaDtcBatch(session, models, onProgress) {
         } catch (error) {
           results.push({ error: error.message });
           if (session.closed || !(error instanceof OBDReplyError)) throw error;
+        } finally {
+          onProgress?.(results.length, models.length);
         }
-        onProgress?.(results.length, models.length);
       }
     });
   } catch (error) {

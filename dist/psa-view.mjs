@@ -1,12 +1,12 @@
-import { latestReusablePsaScan, listReadings, makePsaDtcBatch, makePsaLiveReading, makePsaReading, makePsaScan, rawExchangeFile,
+import { deleteReusablePsaScan, faultExchangeText, latestReusablePsaScan, listReadings, makePsaDtcBatch, makePsaLiveReading, makePsaReading, makePsaScan, rawExchangeFile,
   psaModuleName, respondingModules, saveReusablePsaScan, scanStateLabels, scanSummary, traceSession, variantCheckStatus } from './history.mjs';
 import { psaReportFile } from './psa-report.mjs';
-import { addVehicleProfile, dashboardPreset, listVehicleProfiles, readVehicleSelection, saveDashboardPreset,
+import { addVehicleProfile, dashboardPreset, deleteVehicleProfile, listVehicleProfiles, readVehicleSelection, renameVehicleProfile, saveDashboardPreset,
   vehicleProfileMetadata, vehicleSelectionKey } from './vehicle-profiles.mjs';
 import { availablePsaParameters, clearPsaDtcs, ecuIdentificationIds, formatHex, readPsaDtcBatch,
   readPsaDtcs, readPsaParameters, retryPsaIdentification, scanPsaEcus, psaConnectionLabel, psaIdentificationRetryTarget,
-  psaModelForRoute, psaScanRouteVersion } from './psa.mjs';
-import { correlatePsaIdentity, decodePsaReply, definitionPath, identifiedPsaModelKey } from './psa-decode.mjs';
+  psaModelForRoute, psaScanRouteVersion, sharedPsaDtcModel } from './psa.mjs';
+import { correlatePsaIdentity, decodePsaReply, definitionPath, identifiedPsaModelKey, parameterLayout } from './psa-decode.mjs';
 
 const searchText = (value) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 const architecturePinoutSource = 'https://github.com/ludwig-v/arduino-psa-diag#pinout';
@@ -103,7 +103,7 @@ export function diagnosticPinout(vehicleCode, { id, architecture }) {
   return { text: 'No documented pinout is available in the app for this variant. Check the vehicle wiring diagram.' };
 }
 
-export function mountPsaView({ element, status, renderValues, runOperation, persistReading, downloadFile, reportVehicleReply, renderReadTime, onReusableScanSaved }) {
+export function mountPsaView({ element, status, renderValues, runOperation, persistReading, downloadFile, reportVehicleReply, renderReadTime, onHistoryChanged }) {
   const section = element('psa-section');
   const workspaceNav = element('psa-workspace-tabs');
   const workspaceTabs = [...workspaceNav.querySelectorAll('[role="tab"]')];
@@ -118,6 +118,8 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   const vehicleProfilePicker = element('psa-vehicle-profile');
   const vehicleProfileName = element('psa-vehicle-profile-name');
   const saveVehicleProfile = element('psa-save-vehicle-profile');
+  const renameProfileButton = element('psa-rename-vehicle-profile');
+  const deleteProfileButton = element('psa-delete-vehicle-profile');
   const dashboard = element('psa-dashboard');
   const dashboardPins = element('psa-dashboard-pins');
   const dashboardRead = element('psa-dashboard-read');
@@ -144,6 +146,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   const dtcBatchField = element('psa-dtc-batch-targets');
   const dtcBatchList = element('psa-dtc-batch-list');
   const readDtcBatchButton = element('psa-dtc-batch-read');
+  const readScannedDtcButtons = [element('psa-read-scanned-dtcs'), element('psa-dashboard-dtcs')];
   const saveDtcBatchButton = element('psa-dtc-batch-save');
   const clearButton = element('psa-clear-dtcs');
   const confirmClear = element('psa-confirm-clear');
@@ -170,6 +173,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   let pendingReading;
   let pendingScan;
   let pendingDtcBatch;
+  let readingScannedDtcs = false;
   let lastScan;
   let scanning = false;
   let stopRequested = false;
@@ -183,12 +187,12 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   const parameterPicker = mountReadPicker({
     details: 'psa-parameter-details', field: 'psa-parameter-field', search: 'psa-parameter-search',
     list: 'psa-parameters', count: 'psa-parameter-count', selected: 'psa-selected-count',
-    clear: 'psa-clear-selection', read: 'psa-read-parameter',
+    clear: 'psa-clear-selection', read: 'psa-read-parameter', readAll: 'psa-read-all-parameters',
   }, 'parameters');
   const configPicker = mountReadPicker({
     details: 'psa-config-details', field: 'psa-config-field', search: 'psa-config-search',
     list: 'psa-config-items', count: 'psa-config-count', selected: 'psa-config-selected',
-    clear: 'psa-config-clear', read: 'psa-read-config',
+    clear: 'psa-config-clear', read: 'psa-read-config', readAll: 'psa-read-all-config',
   }, 'configuration');
 
   function showWorkspace(tab, scroll = false) {
@@ -281,6 +285,19 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
       results.get(id)?.state === 'detected' && !verifiedEcus.has(id)) || [];
   }
 
+  function parameterReadStatus(ecu, canProbe, verified) {
+    if (!ecu) return '';
+    const model = currentModel();
+    if (model?.identificationOnly) return 'This route supports ECU identification only.';
+    if (!canProbe) return 'This ECU has no supported live diagnostic route.';
+    if (!connected) return 'Connect the adapter to read parameters.';
+    if (!verified) return 'Select ' + retryButton.textContent + ' to check whether live reads are available.';
+    if (!model) return 'Choose an ECU model to see its readable parameters.';
+    if (!canRead()) return model.requiresIdentification ? 'Identify the software variant before reading parameters.' :
+      'Choose a model that responded on this connection to read its parameters.';
+    return parameterPicker.hasParameters() ? '' : 'No readable live parameters for this ECU model.';
+  }
+
   function update(isConnected, isBusy) {
     connected = isConnected;
     busy = isBusy;
@@ -299,10 +316,19 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     vehicleProfilePicker.disabled = busy;
     vehicleProfileName.disabled = busy;
     saveVehicleProfile.disabled = busy || !selectedVariant;
-    const result = results.get(ecuPicker.value);
-    retryButton.hidden = !result || (result.state === 'detected' && verifiedEcus.has(ecuPicker.value));
+    for (const button of [renameProfileButton, deleteProfileButton]) {
+      button.hidden = !activeProfile;
+      button.disabled = busy || !activeProfile;
+    }
+    const ecu = currentEcu();
+    const result = results.get(ecu?.id);
+    const checked = verifiedEcus.has(ecu?.id);
+    const verified = checked && result?.state === 'detected';
+    const canProbe = selectedVariant?.scanAvailable && ecu?.models.length > 0;
+    retryButton.hidden = !canProbe || verified;
     retryButton.disabled = !connected || busy || retryButton.hidden;
-    retryButton.textContent = result?.state === 'detected' ? 'Verify this ECU' : 'Retry this ECU';
+    retryButton.textContent = checked ? 'Retry this ECU' : 'Verify this ECU';
+    status('psa-parameter-status', parameterReadStatus(ecu, canProbe, verified));
     retryIdentificationButton.hidden = !verifiedEcus.has(ecuPicker.value) ||
       !psaIdentificationRetryTarget(currentEcu(), result, modelPicker.value);
     retryIdentificationButton.disabled = !connected || busy || retryIdentificationButton.hidden;
@@ -331,25 +357,49 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     return ecu.models.length ? 'Ready to scan' : 'Catalog only';
   }
 
-  function dtcBatchTargets() {
+  function dtcBatchEntries() {
     if (!connected || !selectedVariant) return [];
-    const targets = new Map();
+    const entries = [];
     for (const ecu of selectedVariant.ecus) {
       const result = results.get(ecu.id);
-      if (!result || !verifiedEcus.has(ecu.id)) continue;
-      for (const { modelKey, variant, route } of respondingModules(result)) {
+      if (!result && !lastScan?.ids.includes(ecu.id)) continue;
+      if (!verifiedEcus.has(ecu.id) || result.state !== 'detected') {
+        entries.push({ label: ecu.name, name: ecu.name, route: '', modelName: '',
+          skip: verifiedEcus.has(ecu.id) ? scanStateLabels[result.state] : 'Awaiting ECU verification' });
+        continue;
+      }
+      const liveModel = key => {
+        const link = ecu.models.find(model => model.key === key);
+        const definition = link && psaModelForRoute(catalog.models[key], link);
+        return definition && { ...definition, connectionProfile: result.connectionProfiles?.[key] };
+      };
+      for (const { modelKey, identified, candidates, variant, route } of respondingModules(result)) {
         const link = ecu.models.find(({ key }) => key === modelKey);
-        const connectionProfile = result.connectionProfiles?.[modelKey];
-        if (!link || !connectionProfile) continue;
-        const model = psaModelForRoute(catalog.models[modelKey], link);
-        if (!model?.readDtcs || model.identificationOnly || (model.requiresIdentification && !variant)) continue;
-        const id = ecu.id + ':' + modelKey;
-        const name = psaModuleName(link.name, ecu.name);
-        const label = [name, link.name, variant].filter(Boolean).join(' · ');
-        targets.set(id, { id, label, name, route, modelName: link.name, variant, model: { ...model, connectionProfile } });
+        const definition = liveModel(modelKey);
+        const unconfirmed = !identified || (definition?.requiresIdentification && !variant);
+        const model = unconfirmed ? sharedPsaDtcModel(candidates.map(liveModel)) :
+          definition?.readDtcs && definition.connectionProfile && !definition.identificationOnly ? definition : undefined;
+        const name = psaModuleName(link?.name, ecu.name);
+        const modelName = [link?.name, unconfirmed && 'Model unconfirmed'].filter(Boolean).join(' · ');
+        const label = [name, modelName, variant].filter(Boolean).join(' · ');
+        const skip = candidates.length > 1 && unconfirmed ? 'Possible models have no common supported fault-code read' :
+          'No supported fault-code read on this route';
+        entries.push({ id: ecu.id + ':' + (modelKey || route), label, name, route, modelName, variant, model, skip });
       }
     }
-    return [...targets.values()];
+    return entries;
+  }
+
+  function scannedDtcCandidates() {
+    return selectedVariant?.ecus.filter(ecu => {
+      const result = results.get(ecu.id);
+      if (verifiedEcus.has(ecu.id)) return false;
+      if (result ? result.state !== 'detected' : !lastScan?.ids.includes(ecu.id)) return false;
+      return ecu.models.some(link => {
+        const model = psaModelForRoute(catalog.models[link.key], link);
+        return model?.readDtcs && !model.identificationOnly;
+      });
+    }) || [];
   }
 
   function updateDtcBatchReadButton() {
@@ -359,12 +409,19 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   }
 
   function renderDtcBatchTargets() {
-    const targets = dtcBatchTargets();
+    const entries = dtcBatchEntries();
+    const targets = entries.filter(({ model }) => model);
     const available = new Set(targets.map(({ id }) => id));
     for (const id of selectedDtcTargets) {
       if (!available.has(id)) selectedDtcTargets.delete(id);
     }
-    dtcBatchPanel.hidden = targets.length === 0 && !pendingDtcBatch;
+    const canReadScanned = entries.length > 0;
+    for (const button of readScannedDtcButtons) {
+      button.hidden = !canReadScanned;
+      button.disabled = !connected || busy || !canReadScanned;
+    }
+    dtcBatchPanel.hidden = targets.length === 0 && !pendingDtcBatch && !readingScannedDtcs &&
+      !element('psa-dtc-batch-status').textContent;
     dtcBatchField.hidden = targets.length === 0;
     dtcBatchField.disabled = busy;
     readDtcBatchButton.hidden = targets.length === 0;
@@ -394,15 +451,32 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   function mountReadPicker(ids, group) {
     const controls = Object.fromEntries(Object.entries(ids).map(([name, id]) => [name, element(id)]));
     const selected = new Set();
+    const readings = new Map();
     let parameters = [];
     const pinButton = group === 'parameters' ? element('psa-pin-parameters') : null;
 
     function updateButtons() {
       controls.field.disabled = busy;
       controls.read.disabled = !connected || busy || !canRead() || selected.size === 0;
+      controls.readAll.disabled = !connected || busy || !canRead() || parameters.length === 0;
       if (pinButton) pinButton.disabled = busy || !currentEcu() || !currentModelLink() || !selected.size;
       controls.clear.disabled = busy || selected.size === 0;
       controls.selected.textContent = selected.size + ' selected';
+    }
+
+    function renderParameterValues(details, parameter) {
+      const read = readings.get(parameter.id);
+      const layout = parameterLayout(parameter, verifiedVariant());
+      const definitions = (layout?.fields || []).filter(field => !field.unused).map(field => ({
+        label: field.name, value: field.unit || field.type?.replaceAll('_', ' ') || 'Field',
+      }));
+      const values = read?.explanation.fields?.length ? read.rows.slice(0, -1) : read?.rows;
+      const rows = values?.length ? values : definitions;
+      const fallback = layout ? 'Returns raw hexadecimal data.' : 'The fields depend on the ECU variant.';
+      renderValues(details.querySelector('dl'), [
+        ...(read?.error ? [{ label: 'Read failed', value: read.error }] : []),
+        ...(rows.length ? rows : [{ label: 'Value format', value: fallback }]),
+      ]);
     }
 
     function render() {
@@ -411,7 +485,10 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
         [id, '$' + id, name, ...fields.map((field) => field.name)]
           .some((value) => searchText(value ?? '').includes(query)));
       controls.list.replaceChildren();
-      for (const { id, name, fields } of visible) {
+      for (const parameter of visible) {
+        const { id, name, fields } = parameter;
+        const row = document.createElement('div');
+        row.className = 'psa-parameter-item';
         const label = document.createElement('label');
         const checkbox = document.createElement('input');
         checkbox.type = 'checkbox';
@@ -420,7 +497,17 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
         const fieldNames = group === 'configuration' && /^Data record /i.test(name)
           ? fields.filter(({ unused }) => !unused).slice(0, 2).map((field) => field.name) : [];
         label.append(checkbox, ['$' + id, ...(fieldNames.length ? fieldNames : [name])].join(' · '));
-        controls.list.append(label);
+        const details = document.createElement('details');
+        details.dataset.parameter = id;
+        const summary = document.createElement('summary');
+        summary.textContent = 'Values';
+        summary.setAttribute('aria-label', 'Values for $' + id + ' ' + name);
+        details.append(summary, document.createElement('dl'));
+        details.addEventListener('toggle', () => {
+          if (details.open) renderParameterValues(details, parameter);
+        });
+        row.append(label, details);
+        controls.list.append(row);
       }
       controls.count.textContent = visible.length + (group === 'configuration' ? ' configuration records' : ' matching parameters');
       updateButtons();
@@ -428,6 +515,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
 
     controls.search.addEventListener('input', render);
     controls.list.addEventListener('change', ({ target }) => {
+      if (!target.matches('input[type="checkbox"]')) return;
       if (target.checked) selected.add(target.value);
       else selected.delete(target.value);
       updateButtons();
@@ -439,17 +527,29 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     controls.read.addEventListener('click', () => {
       if (!controls.read.disabled) runParameterRead([...selected], group);
     });
+    controls.readAll.addEventListener('click', () => {
+      if (!controls.readAll.disabled) runParameterRead(parameters.map(({ id }) => id), group, true);
+    });
     pinButton?.addEventListener('click', () => {
       if (!pinButton.disabled) addDashboardPins([...selected]);
     });
     return {
       update: updateButtons,
+      hasParameters: () => parameters.length > 0,
+      showReadings(batch) {
+        for (const entry of batch) readings.set(entry.parameter.id, entry);
+        for (const details of controls.list.querySelectorAll('details[open]')) {
+          const parameter = parameters.find(({ id }) => id === details.dataset.parameter);
+          renderParameterValues(details, parameter);
+        }
+      },
       reset(available) {
         parameters = available.filter((entry) => isConfiguration(entry) === (group === 'configuration'));
         selected.clear();
+        readings.clear();
         controls.search.value = '';
         controls.details.hidden = parameters.length === 0;
-        controls.details.open = false;
+        controls.details.open = group === 'parameters' && parameters.length > 0;
         render();
       },
     };
@@ -552,7 +652,9 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
 
   function clearDashboardReading() {
     pendingDashboard = undefined;
-    renderValues(element('psa-dashboard-values'));
+    const results = element('psa-dashboard-values');
+    results.replaceChildren();
+    results.hidden = true;
     dashboardSave.hidden = true;
     status('psa-dashboard-status', '');
     status('psa-dashboard-save-status', '');
@@ -578,7 +680,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
             const fields = entry.rows?.length > 1 ? entry.rows.slice(0, -1) : entry.rows;
             const value = entry.error ? 'Read failed · ' + entry.error :
               fields.map(field => field.label + ' ' + field.value).join(' · ') + ' · ' + time;
-            values.set(pinKey(pin), { value, read: !entry.error });
+            values.set(pinKey(pin), { fields, value, read: !entry.error });
           }
         } catch (error) {
           for (const pin of group.pins) values.set(pinKey(pin), { value: 'Read failed · ' + error.message });
@@ -588,7 +690,22 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
       const rows = pins.map(pin => ({ label: dashboardLabel(pin),
         value: values.get(pinKey(pin))?.value || (available.has(pinKey(pin)) ? 'Not read' : 'Awaiting ECU verification') }));
       const successes = [...values.values()].filter(entry => entry.read).length;
-      renderValues(element('psa-dashboard-values'), rows);
+      const results = element('psa-dashboard-values');
+      results.replaceChildren(...pins.map((pin, index) => {
+        const row = rows[index];
+        const fields = values.get(pinKey(pin))?.fields;
+        const group = document.createElement('div');
+        const list = document.createElement('dl');
+        if (fields?.length) {
+          const label = document.createElement('p');
+          label.textContent = row.label;
+          group.append(label);
+        }
+        renderValues(list, fields?.length ? fields : [row]);
+        group.append(list);
+        return group;
+      }));
+      results.hidden = false;
       pendingDashboard = successes ? makePsaLiveReading({ vehicle, variant, variantId, ...vehicleProfileMetadata(activeProfile),
         time: Date.now(), rows, exchanges: traced.exchanges }) : undefined;
       dashboardSave.hidden = !pendingDashboard;
@@ -648,6 +765,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     if (ecu) ecuTitle.textContent = psaModuleName(currentModelLink()?.name, ecu.name);
     const variant = verifiedVariant();
     const available = availablePsaParameters(model, variant);
+    const readable = canRead();
     parameterPicker.reset(available);
     configPicker.reset(available);
     identifyButton.hidden = !ecuIdentificationIds(model, variant).length;
@@ -655,7 +773,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     dtcButton.textContent = 'Read fault codes';
     dtcsRead = false;
     hideConfirmation();
-    element('psa-read').hidden = !canRead() || (!available.length && !model?.readDtcs);
+    element('psa-read').hidden = !readable || (!available.length && !model?.readDtcs);
     clearResult();
     element('psa-model-sections').hidden = !model;
     captureForm.reset();
@@ -961,7 +1079,10 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   }
 
   function selectVariant() {
-    if (activeProfile?.vehicle !== vehiclePicker.value || activeProfile?.variantId !== variantPicker.value) activeProfile = undefined;
+    if (activeProfile && (activeProfile.vehicle !== vehiclePicker.value || activeProfile.variantId !== variantPicker.value)) {
+      activeProfile = undefined;
+      vehicleProfileName.value = '';
+    }
     vehicleProfilePicker.value = activeProfile?.id || '';
     try {
       localStorage.setItem(vehicleSelectionKey, JSON.stringify({ vehicle: vehiclePicker.value, variant: variantPicker.value,
@@ -1054,6 +1175,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     vehicleProfilePicker.replaceChildren(new Option('No saved vehicle selected', ''),
       ...profiles.map(profile => new Option(profile.name + ' · ' + profile.vehicle, profile.id)));
     vehicleProfilePicker.value = activeProfile?.id || '';
+    vehicleProfileName.value = activeProfile?.name || '';
   }
 
   function showVehicles(preferred = vehiclePicker.value) {
@@ -1120,18 +1242,45 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
       showVehicles(activeProfile.vehicle);
       selectVehicle(activeProfile.variantId);
     } else selectVariant();
+    vehicleProfileName.value = activeProfile?.name || '';
     status('psa-vehicle-profile-status', '');
+  });
+  vehicleProfileName.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing || renameProfileButton.disabled) return;
+    event.preventDefault();
+    vehicleProfileName.form.requestSubmit(renameProfileButton);
   });
   element('psa-vehicle-profile-form').addEventListener('submit', event => {
     event.preventDefault();
-    if (saveVehicleProfile.disabled) return;
+    const renaming = event.submitter === renameProfileButton;
+    if (renaming ? renameProfileButton.disabled : saveVehicleProfile.disabled) return;
     try {
-      activeProfile = addVehicleProfile(localStorage, vehicleProfileName.value, vehiclePicker.value, selectedVariant.id);
+      activeProfile = renaming ? renameVehicleProfile(localStorage, activeProfile, vehicleProfileName.value) :
+        addVehicleProfile(localStorage, vehicleProfileName.value, vehiclePicker.value, selectedVariant.id);
       profiles = listVehicleProfiles(localStorage);
       renderVehicleProfiles();
-      vehicleProfileName.value = '';
+      if (renaming) element('psa-profile').textContent = [activeProfile.name, selectedVariant.label].join(' · ');
+      else selectVariant();
+      onHistoryChanged();
+      status('psa-vehicle-profile-status', (renaming ? 'Renamed to ' : 'Saved ') + activeProfile.name + '.', 'ready');
+    } catch (error) {
+      status('psa-vehicle-profile-status', error.message, 'error');
+    }
+  });
+  deleteProfileButton.addEventListener('click', () => {
+    if (deleteProfileButton.disabled) return;
+    const profile = activeProfile;
+    if (!window.confirm('Delete “' + profile.name + '” and its dashboard preset and reusable scan? Saved readings will remain in History.')) return;
+    try {
+      deleteReusablePsaScan(localStorage, profile);
+      deleteVehicleProfile(localStorage, profile);
+      activeProfile = undefined;
+      profiles = listVehicleProfiles(localStorage);
+      renderVehicleProfiles();
       selectVariant();
-      status('psa-vehicle-profile-status', 'Saved ' + activeProfile.name + '.', 'ready');
+      onHistoryChanged();
+      status('psa-vehicle-profile-status', 'Deleted ' + profile.name + '.', 'ready');
+      vehicleProfilePicker.focus();
     } catch (error) {
       status('psa-vehicle-profile-status', error.message, 'error');
     }
@@ -1251,7 +1400,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
           if (!retrying && pendingScan && outcome === 'complete') {
             try {
               saveReusablePsaScan(localStorage, pendingScan);
-              onReusableScanSaved();
+              onHistoryChanged();
             } catch {
               // Keep the live result available when browser storage is full or unavailable.
             }
@@ -1349,19 +1498,20 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   downloadScan.addEventListener('click', () => downloadFile(rawExchangeFile(pendingScan)));
   element('psa-download-scan-report').addEventListener('click', () => downloadFile(psaReportFile(pendingScan)));
 
-  function runParameterRead(ids, group) {
+  function runParameterRead(ids, group, all = false) {
     const model = currentModel();
     const identifying = group === 'identification';
     const records = group === 'configuration' ? 'configuration records' : 'parameters';
     hideConfirmation();
     runOperation('psa-read-status', identifying ? 'Reading ECU identification…' :
-      'Reading ' + ids.length + ' selected ' + records + '…', async (session) => {
+      'Reading ' + (all ? 'all ' + ids.length : ids.length + ' selected') + ' ' + records + '…', async (session) => {
       markLastReading();
       const traced = traceSession(session, { timestamped: true });
       const batch = await readPsaParameters(traced, model, ids, (done, total) => {
         if (connected) status('psa-read-status', 'Checked ' + done + ' of ' + total + ' requests…');
       }, verifiedVariant());
       if (!connected) return;
+      if (!identifying) (group === 'configuration' ? configPicker : parameterPicker).showReadings(batch);
       clearResult();
       const rows = batch.flatMap(({ parameter, rows, error, explanation }) => {
         const id = '$' + parameter.id;
@@ -1430,10 +1580,41 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
 
   function clearDtcBatch() {
     pendingDtcBatch = undefined;
-    renderValues(element('psa-dtc-batch-values'));
+    const batch = element('psa-dtc-batch-values');
+    batch.replaceChildren();
+    batch.hidden = true;
     element('psa-dtc-batch-save-actions').hidden = true;
     status('psa-dtc-batch-status', '');
     status('psa-dtc-batch-save-status', '');
+  }
+
+  function showDtcBatch(modules, exchanges, interruption) {
+    const batch = element('psa-dtc-batch-values');
+    for (const module of modules) {
+      const { label, summary, details } = module;
+      const group = document.createElement('div');
+      const list = document.createElement('dl');
+      renderValues(list, [{ label, value: summary }, ...details]);
+      group.append(list);
+      const text = faultExchangeText(exchanges, module);
+      if (text) {
+        const raw = document.createElement('details');
+        const title = document.createElement('summary');
+        const reply = document.createElement('pre');
+        title.textContent = 'Raw exchanges';
+        reply.className = 'raw-exchange recorded-exchange';
+        reply.textContent = text;
+        raw.append(title, reply);
+        group.append(raw);
+      }
+      batch.append(group);
+    }
+    if (interruption) {
+      const list = document.createElement('dl');
+      renderValues(list, [{ label: 'Batch interrupted', value: interruption }]);
+      batch.append(list);
+    }
+    batch.hidden = false;
   }
 
   dtcBatchList.addEventListener('change', ({ target }) => {
@@ -1445,40 +1626,86 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
 
   readDtcBatchButton.addEventListener('click', () => {
     if (readDtcBatchButton.disabled) return;
-    const targets = dtcBatchTargets().filter(({ id }) => selectedDtcTargets.has(id));
-    if (!targets.length) return;
+    runDtcBatch();
+  });
+
+  for (const button of readScannedDtcButtons) {
+    button.addEventListener('click', async () => {
+      if (button.disabled) return;
+      const candidates = scannedDtcCandidates();
+      readingScannedDtcs = true;
+      showWorkspace(scanTab);
+      dtcBatchPanel.hidden = false;
+      dtcBatchPanel.open = true;
+      dtcBatchPanel.querySelector('summary').focus();
+      try {
+        await runDtcBatch(candidates);
+      } finally {
+        readingScannedDtcs = false;
+        renderDtcBatchTargets();
+      }
+    });
+  }
+
+  function runDtcBatch(candidates) {
     const { code: vehicle } = currentVehicle();
     const { label: variant, id: variantId } = selectedVariant;
     clearDtcBatch();
-    runOperation('psa-dtc-batch-status', 'Reading selected ECU fault codes…', async (session) => {
+    return runOperation('psa-dtc-batch-status',
+      candidates ? 'Reading scanned ECU fault codes…' : 'Reading selected ECU fault codes…', async (session) => {
       const traced = traceSession(session, { timestamped: true });
-      const { results, interruption } = await readPsaDtcBatch(traced, targets.map(({ model }) => model), (done, total) => {
-        status('psa-dtc-batch-status', 'Checked ' + done + ' of ' + total + ' modules…');
-      });
-      const modules = targets.map(({ name, route, modelName, variant }, index) => {
+      let verificationError;
+      if (candidates?.length) {
+        let checked = 0;
+        status('psa-dtc-batch-status', 'Verifying ' + candidates.length + ' previously detected ECU groups…');
+        try {
+          await scanPsaEcus(traced, { ecus: candidates }, catalog.models, (id, result) => {
+            if (!connected) return;
+            storeScanResult(candidates.find(ecu => ecu.id === id), result);
+            status('psa-dtc-batch-status', 'Checked ' + ++checked + ' of ' + candidates.length + ' ECU groups…');
+          }, { project: currentProject() });
+        } catch (error) {
+          verificationError = error.message;
+        }
+        if (connected) showEcu();
+      }
+      if (!connected) return;
+      const entries = dtcBatchEntries().filter(({ id }) => candidates || selectedDtcTargets.has(id));
+      const targets = entries.filter(({ model }) => model);
+      const boundaries = [traced.exchanges.length];
+      const { results, interruption } = targets.length && !verificationError ?
+        await readPsaDtcBatch(traced, targets.map(({ model }) => model), (done, total) => {
+          boundaries.push(traced.exchanges.length);
+          status('psa-dtc-batch-status', 'Checked ' + done + ' of ' + total + ' modules…');
+        }) : { results: [], interruption: verificationError };
+      const targetIndices = new Map(targets.map(({ id }, index) => [id, index]));
+      const modules = entries.map(({ id, label, name, route, modelName, variant, model, skip }) => {
+        const index = targetIndices.get(id);
         const result = results[index];
         const details = faultRows(result?.faults || []);
-        const summary = !result ? 'Not attempted' : !result.faults ? 'Read failed · ' + result.error :
+        const summary = !model ? 'Skipped · ' + skip : !result ? 'Not attempted' : !result.faults ? 'Read failed · ' + result.error :
           !details.length ? 'No matching DTCs returned' : details.length + (details.length === 1 ? ' fault code' : ' fault codes');
-        return { name, route, model: modelName, variant, summary, details };
+        return { label, name, route, model: modelName, variant, summary, details,
+          exchangeStart: result && boundaries[index], exchangeEnd: result && boundaries[index + 1] };
       });
-      const rows = modules.flatMap(({ summary, details }, index) => {
-        const { label } = targets[index];
-        return [{ label, value: summary }, ...details.map(code => ({ label: label + ' · ' + code.label, value: code.value }))];
-      });
+      const rows = modules.flatMap(({ label, summary, details }) =>
+        [{ label, value: summary }, ...details.map(code => ({ label: label + ' · ' + code.label, value: code.value }))]);
       if (interruption) rows.push({ label: 'Batch interrupted', value: interruption });
-      renderValues(element('psa-dtc-batch-values'), rows);
+      showDtcBatch(modules, traced.exchanges, interruption);
       pendingDtcBatch = makePsaDtcBatch({ vehicle, variant, variantId, ...vehicleProfileMetadata(activeProfile),
         time: Date.now(), rows, modules, interruption,
         exchanges: traced.exchanges.length ? traced.exchanges : undefined });
       element('psa-dtc-batch-save-actions').hidden = !pendingDtcBatch;
       saveDtcBatchButton.disabled = !pendingDtcBatch;
       const successes = results.filter(({ faults }) => faults).length;
-      status('psa-dtc-batch-status', successes + ' of ' + targets.length + ' modules read successfully.',
-        interruption ? 'error' : successes === targets.length ? 'ready' : 'idle');
+      const summary = targets.length ? successes + ' of ' + targets.length + ' modules read successfully.' :
+        'No verified modules support fault-code reads.';
+      const skipped = entries.length - targets.length;
+      status('psa-dtc-batch-status', summary + (skipped ? ' ' + skipped + ' skipped.' : ''),
+        interruption ? 'error' : targets.length && successes === targets.length ? 'ready' : 'idle');
       return pendingDtcBatch;
     });
-  });
+  }
 
   saveDtcBatchButton.addEventListener('click', () => {
     if (pendingDtcBatch && persistReading(pendingDtcBatch, 'psa-dtc-batch-save-status')) saveDtcBatchButton.disabled = true;

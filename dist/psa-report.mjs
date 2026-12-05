@@ -1,4 +1,4 @@
-import { isReading, psaModuleName, respondingModules, scanRows, scanSummary } from './history.mjs';
+import { faultExchangeText, isReading, psaModuleName, respondingModules, scanRows, scanSummary } from './history.mjs';
 
 const htmlEntities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, char => htmlEntities[char]);
@@ -12,20 +12,23 @@ function detailList(rows) {
     '<dt>' + escapeHtml(label) + '</dt><dd>' + escapeHtml(value) + '</dd>').join('') + '</dl>';
 }
 
-function moduleRow({ name, route, model, variant, summary, details }) {
+function moduleRow(entry, exchanges) {
+  const { name, route, model, variant, summary, details } = entry;
   const list = details.length ? detailList(details) : '';
   const expandable = list ? '<details><summary>Details</summary>' + list + '</details>' +
     '<div class="print-details">' + list + '</div>' : '';
+  const raw = faultExchangeText(exchanges, entry);
+  const rawDetails = raw ? '<details><summary>Raw exchanges</summary><pre>' + escapeHtml(raw) + '</pre></details>' : '';
   return '<tr><th scope="row">' + escapeHtml(name) + '</th><td class="route">' + escapeHtml(route || '—') +
     '</td><td>' + escapeHtml(model || '—') + (variant ? '<br><span>' + escapeHtml(variant) + '</span>' : '') +
-    '</td><td>' + escapeHtml(summary) + expandable + '</td></tr>';
+    '</td><td>' + escapeHtml(summary) + expandable + rawDetails + '</td></tr>';
 }
 
-function moduleTable(modules) {
+function moduleTable(modules, exchanges) {
   if (!modules.length) return '<p>No modules detected.</p>';
   return '<div class="table-wrap"><table><thead><tr><th scope="col">Module</th><th scope="col">CAN route</th>' +
     '<th scope="col">Model and variant</th><th scope="col">Fault codes</th></tr></thead><tbody>' +
-    modules.map(moduleRow).join('') + '</tbody></table></div>';
+    modules.map(module => moduleRow(module, exchanges)).join('') + '</tbody></table></div>';
 }
 
 function scanReport(scan) {
@@ -70,7 +73,7 @@ export function psaReportFile(reading) {
   const title = scan ? 'PSA scan report' : 'PSA fault-code report';
   const timestamp = new Date(reading.time);
   const contents = scan ? scanReport(reading) : reading.modules ?
-    moduleTable(reading.modules) + (reading.interruption ? '<p>Batch interrupted · ' + escapeHtml(reading.interruption) + '</p>' : '') :
+    moduleTable(reading.modules, reading.exchanges) + (reading.interruption ? '<p>Batch interrupted · ' + escapeHtml(reading.interruption) + '</p>' : '') :
     detailList(reading.rows);
   const metadata = [reading.vehicleProfileName, reading.vehicle, reading.variant, reading.pinPair && 'Pins ' + reading.pinPair]
     .filter(Boolean).join(' · ');
@@ -99,6 +102,7 @@ export function psaReportFile(reading) {
     .route { font-family: ui-monospace, monospace; }
     summary { cursor: pointer; color: #165f56; }
     dl { margin: .5rem 0; overflow-wrap: anywhere; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; }
     dt { font-weight: 600; }
     dd { margin: 0 0 .45rem; }
     .print-details { display: none; }

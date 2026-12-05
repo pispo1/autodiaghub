@@ -12,7 +12,7 @@
   <header class="topbar">
     <h1 class="brand">
       <span class="brand-mark" aria-hidden="true">AD</span> AutoDiagHub
-      <small id="app-version" class="app-version">v62</small>
+      <small id="app-version" class="app-version">v68</small>
     </h1>
     <div class="cache-controls">
       <span id="offline" class="offline" role="status">Checking offline availability…</span>
@@ -148,10 +148,14 @@
               </div>
               <form id="psa-vehicle-profile-form" class="psa-controls">
                 <div class="field">
-                  <label for="psa-vehicle-profile-name">Name for the current vehicle and variant</label>
+                  <label for="psa-vehicle-profile-name">Vehicle name</label>
                   <input id="psa-vehicle-profile-name" maxlength="60" required autocomplete="off">
                 </div>
-                <div class="actions"><button id="psa-save-vehicle-profile" type="submit" disabled>Save as new vehicle</button></div>
+                <div class="actions">
+                  <button id="psa-save-vehicle-profile" type="submit" disabled>Save as new vehicle</button>
+                  <button id="psa-rename-vehicle-profile" type="submit" hidden disabled>Rename vehicle</button>
+                  <button id="psa-delete-vehicle-profile" type="button" hidden disabled>Delete vehicle</button>
+                </div>
               </form>
               <p id="psa-vehicle-profile-status" class="read-status" role="status"></p>
             </details>
@@ -188,6 +192,7 @@
                 <button id="psa-scan" class="primary" type="button" disabled>Scan ECUs</button>
                 <button id="psa-reuse-scan" type="button" hidden disabled>Reuse last scan</button>
                 <button id="psa-retry-unverified" type="button" hidden disabled>Retry unverified ECUs</button>
+                <button id="psa-read-scanned-dtcs" type="button" hidden disabled>Read fault codes</button>
                 <button id="psa-stop-scan" type="button" hidden>Stop after current ECU</button>
               </div>
               <label class="checkbox-row"><input id="psa-include-faults" type="checkbox"> Read fault codes during full scans</label>
@@ -212,7 +217,7 @@
             </div>
             <p id="psa-scan-save-status" class="read-status" role="status"></p>
             <details id="psa-dtc-batch" class="psa-controls psa-disclosure" hidden>
-              <summary>Read fault codes from selected ECUs</summary>
+              <summary>ECU fault codes</summary>
               <fieldset id="psa-dtc-batch-targets">
                 <legend>Verified modules</legend>
                 <div id="psa-dtc-batch-list" class="parameter-list"></div>
@@ -221,7 +226,7 @@
                 <button id="psa-dtc-batch-read" class="primary" type="button" disabled>Read selected fault codes</button>
               </div>
               <p id="psa-dtc-batch-status" class="read-status" role="status"></p>
-              <dl id="psa-dtc-batch-values" hidden></dl>
+              <div id="psa-dtc-batch-values" hidden></div>
               <div class="actions" id="psa-dtc-batch-save-actions" hidden>
                 <button id="psa-dtc-batch-save" type="button">Save fault-code batch</button>
                 <button id="psa-dtc-batch-report" type="button">Download HTML report</button>
@@ -257,14 +262,23 @@
               <dl id="psa-identification" hidden></dl>
               <dl id="psa-references" hidden></dl>
             </details>
+            <p id="psa-parameter-status" class="read-status" role="status"></p>
             <div id="psa-read" class="psa-controls" hidden>
               <div class="actions">
                 <button id="psa-read-dtcs" class="primary" type="button" disabled>Read fault codes</button>
                 <button id="psa-identify" type="button" hidden disabled>Identify ECU</button>
                 <button id="psa-clear-dtcs" type="button" hidden disabled>Clear ECU DTCs</button>
               </div>
+              <p id="psa-read-status" class="read-status" role="status"></p>
               <details id="psa-parameter-details">
                 <summary>Parameters</summary>
+                <div class="parameter-read-bar">
+                  <button id="psa-read-parameter" class="primary" type="button" disabled>Read parameters</button>
+                  <button id="psa-read-all-parameters" type="button" disabled>Read all parameters</button>
+                  <span id="psa-selected-count" aria-live="polite">0 selected</span>
+                  <button id="psa-clear-selection" type="button" disabled>Clear selection</button>
+                  <button id="psa-pin-parameters" type="button" disabled>Add to dashboard</button>
+                </div>
                 <fieldset id="psa-parameter-field">
                   <div class="field">
                     <label for="psa-parameter-search">Search by name or ID</label>
@@ -273,15 +287,15 @@
                   <p id="psa-parameter-count" role="status"></p>
                   <div id="psa-parameters" class="parameter-list"></div>
                 </fieldset>
-                <div class="parameter-read-bar">
-                  <span id="psa-selected-count" aria-live="polite">0 selected</span>
-                  <button id="psa-clear-selection" type="button" disabled>Clear selection</button>
-                  <button id="psa-read-parameter" class="primary" type="button" disabled>Read selected</button>
-                  <button id="psa-pin-parameters" type="button" disabled>Add to dashboard</button>
-                </div>
               </details>
               <details id="psa-config-details">
                 <summary>Configuration</summary>
+                <div class="parameter-read-bar">
+                  <button id="psa-read-config" class="primary" type="button" disabled>Read configuration</button>
+                  <button id="psa-read-all-config" type="button" disabled>Read all configuration</button>
+                  <span id="psa-config-selected" aria-live="polite">0 selected</span>
+                  <button id="psa-config-clear" type="button" disabled>Clear selection</button>
+                </div>
                 <fieldset id="psa-config-field">
                   <div class="field">
                     <label for="psa-config-search">Search by name, field, or ID</label>
@@ -290,11 +304,6 @@
                   <p id="psa-config-count" role="status"></p>
                   <div id="psa-config-items" class="parameter-list"></div>
                 </fieldset>
-                <div class="parameter-read-bar">
-                  <span id="psa-config-selected" aria-live="polite">0 selected</span>
-                  <button id="psa-config-clear" type="button" disabled>Clear selection</button>
-                  <button id="psa-read-config" class="primary" type="button" disabled>Read configuration</button>
-                </div>
               </details>
                 <div id="psa-clear-confirmation" class="psa-controls" hidden>
                   <p id="psa-clear-target"></p>
@@ -304,7 +313,6 @@
                     <button id="psa-confirm-clear" type="button">Clear this ECU’s codes</button>
                   </div>
                 </div>
-                <p id="psa-read-status" class="read-status" role="status"></p>
               <time id="psa-read-time" class="read-time" hidden></time>
               <dl id="psa-values" hidden></dl>
               <div id="psa-explanations" class="parameter-explanations" hidden></div>
@@ -351,10 +359,11 @@
               <div class="actions">
                 <button id="psa-dashboard-read" type="button" disabled>Read dashboard</button>
                 <button id="psa-dashboard-live" type="button" disabled>Start live updates</button>
+                <button id="psa-dashboard-dtcs" type="button" hidden disabled>Read fault codes</button>
                 <button id="psa-dashboard-save" type="button" hidden>Save dashboard reading</button>
               </div>
               <p id="psa-dashboard-status" class="read-status" role="status"></p>
-              <dl id="psa-dashboard-values" hidden></dl>
+              <div id="psa-dashboard-values" hidden></div>
               <p id="psa-dashboard-save-status" class="read-status" role="status"></p>
             </div>
           </section>

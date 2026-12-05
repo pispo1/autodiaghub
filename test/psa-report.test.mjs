@@ -31,10 +31,14 @@ test('batch HTML escapes imported content and supports batches saved before rout
   assert.match(old.contents, /Read failed &amp; unavailable/);
   assert.doesNotMatch(old.contents, /<script>|<link[^>]*href/);
 
-  const detailed = psaReportFile(makePsaDtcBatch({ ...vehicle, rows, modules: [{
+  const exchanges = [{ request: '22F0FE', response: 'Identification only' },
+    { request: '190209', response: '68D <raw reply>' }];
+  const detailed = psaReportFile(makePsaDtcBatch({ ...vehicle, rows, exchanges, modules: [{
     name: 'ABS', route: '6AD → 68D', model: 'ESP90', summary: '1 fault code',
-    details: [{ label: 'P0562-01', value: 'Status $09' }],
+    details: [{ label: 'P0562-01', value: 'Status $09' }], exchangeStart: 1, exchangeEnd: 2,
   }] }));
   assert.match(detailed.contents, /<details><summary>Details<\/summary>.*P0562-01/);
   assert.match(detailed.contents, /class="print-details".*P0562-01/);
+  assert.match(detailed.contents, /Raw exchanges<\/summary><pre>&gt; 190209\n68D &lt;raw reply&gt;/);
+  assert.doesNotMatch(detailed.contents, /22F0FE/);
 });

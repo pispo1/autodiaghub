@@ -14,7 +14,7 @@ Match the iCar Pro 2S command and response UUIDs on service `18F0` so discovery 
 
 Serve a static app over HTTPS and test service worker caching in Safari with beacio enabled. Once cached, the app should reopen offline and process vehicle replies locally. [Service worker guide](https://developer.mozilla.org/en-US/docs/Web/API/Service_Worker_API/Using_Service_Workers)
 
-Give named vehicles a local ID independent of their PSA catalog definition. Tag readings with that ID, and scope scan reuse and dashboard pins to it. Switching named vehicles invalidates live verification. Existing readings with no vehicle ID stay unassigned.
+Give named vehicles a local ID independent of their PSA catalog definition. Tag readings with that ID, and scope scan reuse and dashboard pins to it. Switching named vehicles invalidates live verification. Renaming keeps the same ID so linked data follows the new name. Deleting a profile removes its scan cache and dashboard preset while keeping saved records available in History. Existing readings with no vehicle ID stay unassigned.
 
 ## D-003. Validate adapter health and one generic OBD-II read first
 
@@ -59,6 +59,8 @@ Offer documented configuration records through a separate read action. A PSA-RE 
 **Status** · Implemented for documented UDS and PSA KWP targets. Hardware verification is pending.
 
 Keep discovery and reads independent of clearing. The clear action names the detected ECU and states the scope of the operation. Confirm the target with a fresh read, send one clear request, and reread its DTCs. Report missing acknowledgement or follow-up data as an uncertain outcome.
+
+Allow a fault-code batch to read an unconfirmed module when the responding candidates share the same verified addressing, protocol, framing, and session behavior. Report codes and status using the protocol decoder. Model-specific descriptions require an identified model because candidate fault tables can differ.
 
 ## D-007. Show documented connector pinouts by vehicle
 

@@ -4,6 +4,10 @@
 
 ### Changed
 
+- Fault-code batches list skipped ECUs with reasons, show expandable raw exchanges per attempted read, and read unconfirmed models when their verified diagnostic profiles agree.
+- Dashboard reads show each decoded value on its own row, grouped by pinned parameter.
+- Opened Parameters by default on supported ECUs and moved **Read parameters** above the list.
+- Added direct ECU verification from the ECU tab and a reason when live parameter reads are unavailable.
 - OBD-II, PSA, and History now open directly from the main navigation without repeated section headings.
 - Removed the repeated Adapter heading and compacted the mobile header so the version, cache status, and refresh control fit together.
 - Organised PSA Diagnostics into Vehicle, Scan, ECU, and Dashboard subtabs and tightened mobile spacing. Opening a scan result goes directly to its ECU.
@@ -20,6 +24,9 @@
 
 ### Added
 
+- Added **Read fault codes** in Scan and Dashboard to read all eligible scanned modules in one batch, with automatic verification of remembered responders.
+- Added **Read all parameters** and **Read all configuration** for the selected ECU, and expandable **Values** with field descriptions and decoded readings.
+- Added **Rename vehicle** and **Delete vehicle** under **My vehicles**. Deleting a profile keeps saved readings and scans in History.
 - Added **My vehicles** to keep scans, presets, and history separate for named cars.
 - Added a **Live data dashboard** with persistent parameter pins, one-time and live updates, and saved readings.
 - Added offline, printable HTML reports for PSA scans and fault-code batches.

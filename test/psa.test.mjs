@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   clearPsaDtcs, decodePsaDtcs, decodePsaParameter, ecuIdentificationIds, parsePsaResponse,
-  readPsaDtcBatch, readPsaDtcs, readPsaParameters, retryPsaIdentification, runCanCommandBatch, scanPsaEcus,
+  readPsaDtcBatch, readPsaDtcs, readPsaParameters, retryPsaIdentification, runCanCommandBatch, scanPsaEcus, sharedPsaDtcModel,
 } from '../dist/psa.mjs';
 import { diagnosticPinout } from '../dist/psa-view.mjs';
 
@@ -349,6 +349,24 @@ test('batch DTC reads keep empty lists and ECU failures separate and continue to
   assert.deepEqual(progress, [[1, 3], [2, 3], [3, 3]]);
   assert.deepEqual(session.commands.filter(command => !command.startsWith('AT')), ['190209', '190209', '10C0', '17FF00', '1081']);
   assert.equal(session.commands.at(-1), 'ATTP0');
+});
+
+test('unconfirmed candidates can share only a verified read route and return codes without model descriptions', async () => {
+  const first = { ...esp, connectionProfile: { framing: 'variable', session: 'default' },
+    dtcs: { P0562: 'Model-specific description' }, clearDtcs: true };
+  const second = { ...first, requiresIdentification: true, dtcs: {} };
+  const model = sharedPsaDtcModel([first, second]);
+  assert.equal(model.clearDtcs, false);
+  const session = adapter(new Map([['6AD/190209', '68D 07 59 02 FF 05 62 01 09']]));
+  const [fault] = await readPsaDtcs(session, model);
+  assert.equal(fault.code, 'P0562-01');
+  assert.equal(fault.description, undefined);
+  assert.deepEqual(session.commands.filter(command => !command.startsWith('AT')), ['190209']);
+  for (const mismatch of [{ readDtcs: false }, { responseId: '688' }, { identificationOnly: true },
+    { connectionProfile: { framing: 'fixed', session: 'default' } }, { connectionProfile: undefined },
+    { connectionProfile: { framing: 'variable', session: '1003' } }, { protocol: 'KWP-PSA2000' }]) {
+    assert.equal(sharedPsaDtcModel([first, { ...second, ...mismatch }]), undefined);
+  }
 });
 
 test('batch DTC reads retain completed results and stop when a diagnostic session cannot be restored', async () => {

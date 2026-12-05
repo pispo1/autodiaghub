@@ -6,7 +6,7 @@ export function definitionPath(model, parameter) {
   return parameter ? undefined : model.source;
 }
 
-function parameterLayout(parameter, variant) {
+export function parameterLayout(parameter, variant) {
   const alternatives = parameter.alternatives || [];
   if (alternatives.some((layout) => !layout.variants?.length || !variant)) return;
   const matches = alternatives.filter((layout) => layout.variants.includes(variant));

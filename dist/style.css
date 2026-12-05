@@ -139,10 +139,20 @@ dl > div > * { min-width: 0; }
 .parameter-read-bar { position: sticky; bottom: var(--bottom-nav-space); z-index: 1; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .45rem; padding: .65rem 0; background: var(--panel); border-top: 1px solid var(--line); }
 .parameter-read-bar button { padding-inline: .6rem; }
 .parameter-read-bar span { color: var(--muted); }
+#psa-parameter-details .parameter-read-bar, #psa-config-details .parameter-read-bar { position: static; justify-content: flex-start; padding: 0; border-top: 0; }
 .parameter-list { max-height: 14rem; overflow-y: auto; margin-top: .4rem; }
 .parameter-list label { display: flex; align-items: center; gap: .65rem; margin: 0; padding: .45rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .parameter-list input { flex: 0 0 auto; width: 1.15rem; height: 1.15rem; min-height: 0; font: inherit; accent-color: var(--accent); }
+.psa-parameter-item { position: relative; border-top: 1px solid var(--line); }
+.parameter-list .psa-parameter-item > label { border: 0; min-height: 2.75rem; padding-inline-end: 4.25rem; }
+.psa-parameter-item details { padding: 0; border: 0; }
+.psa-parameter-item summary { position: absolute; inset-block-start: 0; inset-inline-end: .1rem; padding: .65rem .15rem; color: var(--accent); font-size: .85rem; }
+.psa-parameter-item dl { margin-inline-start: 1.8rem; font-size: .875rem; }
+.psa-parameter-item dl > div { padding-block: .4rem; }
 .dashboard-pin { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .35rem 0; }
+#psa-dashboard-values > div + div { margin-block-start: .65rem; }
+#psa-dashboard-values p { font-size: .85rem; margin-block-end: .25rem; }
+#psa-dashboard-values dl > div { padding-block: .35rem; }
 #psa-ecu-list { margin-top: .6rem; max-height: 23rem; overflow-y: auto; }
 #psa-profile, #psa-ecu-info { overflow-wrap: anywhere; }
 .source-links { font-size: .875rem; }
