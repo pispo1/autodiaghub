@@ -81,6 +81,34 @@ dl > div > * { min-width: 0; }
 .reading-history > :not(summary) { margin-top: .75rem; }
 .history-controls { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: .75rem; }
 .psa-controls { display: grid; gap: .8rem; min-width: 0; }
+main:has(#psa-section:not([hidden])) { padding-top: 1.35rem; }
+#psa-section { --psa-gap: .7rem; gap: var(--psa-gap); margin-top: 0; padding: clamp(.85rem, 3vw, 1.25rem); }
+#psa-section > * { margin-block: 0; }
+#psa-section .psa-controls, .psa-workspace { display: grid; gap: var(--psa-gap); min-width: 0; }
+#psa-section details.psa-controls:not([open]) { display: block; }
+.psa-workspace-tabs {
+  position: sticky;
+  top: calc(var(--section-nav-height) + 1px);
+  z-index: 2;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: .25rem;
+  padding: .3rem;
+  border: 1px solid var(--line);
+  border-radius: .6rem;
+  background: #12191d;
+}
+.psa-workspace-tabs button { border-color: transparent; padding-inline: .35rem; color: var(--muted); }
+.psa-workspace-tabs button[aria-selected="true"] { border-color: #497565; background: #23392f; color: var(--accent); }
+.psa-context { font-size: .875rem; padding-inline: .2rem; }
+.psa-vehicle-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--psa-gap); }
+.psa-workspace .actions:not(:has(> :not([hidden]))) { display: none; }
+.psa-workspace .psa-disclosure { padding: .6rem 0 0; }
+#psa-workspace-vehicle .psa-disclosure[open] > summary + :not([hidden]), #psa-vehicle-profile-form { margin-top: .55rem; }
+#psa-vehicle-data { display: grid; gap: var(--psa-gap); }
+#psa-variant-context { font-size: .875rem; }
+#psa-dtc-batch-targets { margin: 0; padding: .5rem .65rem; min-width: 0; border: 1px solid var(--line); border-radius: .5rem; }
+#psa-dashboard-pins { overflow: visible; max-height: none; margin: 0; }
 .psa-pinout { border-inline-start: .2rem solid var(--accent); padding-inline-start: .75rem; }
 .psa-pinout h2 { font-size: 1rem; margin-bottom: .25rem; }
 .psa-pinout a { color: var(--accent); }
@@ -89,8 +117,8 @@ dl > div > * { min-width: 0; }
 #psa-progress { width: 100%; accent-color: var(--accent); }
 #psa-responders { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .5rem; list-style: none; margin: 0; padding: 0; }
 #psa-responders button { width: 100%; height: 100%; text-align: start; overflow-wrap: anywhere; }
+#psa-responders .psa-result-details { display: block; margin-top: .25rem; font-size: .875em; }
 #psa-result-filters button[aria-pressed="true"], .history-list button[aria-current="true"] { border-color: var(--accent); color: var(--accent); }
-#psa-ecu-title { scroll-margin-top: 1rem; }
 .parameter-explanations { min-width: 0; }
 .parameter-explanations details { padding-block: .55rem; }
 .parameter-explanations summary { padding-block: .35rem; }
@@ -120,6 +148,7 @@ dl > div > * { min-width: 0; }
 .parameter-list { max-height: 14rem; overflow-y: auto; margin-top: .4rem; }
 .parameter-list label { display: flex; align-items: center; gap: .65rem; margin: 0; padding: .45rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .parameter-list input { flex: 0 0 auto; width: 1.15rem; height: 1.15rem; min-height: 0; font: inherit; accent-color: var(--accent); }
+.dashboard-pin { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .35rem 0; }
 #psa-ecu-list { margin-top: .6rem; max-height: 23rem; overflow-y: auto; }
 #psa-profile, #psa-ecu-info { overflow-wrap: anywhere; }
 .source-links { font-size: .875rem; }
@@ -156,4 +185,13 @@ button:disabled { opacity: .48; cursor: default; }
   .section-nav:not([hidden]) + main { padding-bottom: calc(var(--bottom-nav-space) + 1.5rem); }
   .connection, .history-controls { grid-template-columns: 1fr; }
   .topbar, .section-nav-buttons, main { width: calc(100% - 1.5rem); }
+  main:has(#psa-section:not([hidden])) { padding-top: .75rem; }
+  #psa-section { --psa-gap: .6rem; padding: .7rem; }
+  .psa-workspace-tabs { top: 0; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.3fr); }
+  .psa-workspace-tabs button { padding-inline: .15rem; font-size: .84rem; }
+  .psa-vehicle-fields { grid-template-columns: 1fr; }
+  #psa-workspace-scan .actions, #psa-workspace-ecu .actions { gap: .45rem; }
+  #psa-workspace-scan .actions button { padding-inline: .45rem; font-size: .86rem; }
+  #psa-result-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .35rem; }
+  #psa-workspace-scan #psa-result-filters button { min-width: 0; padding-inline: .25rem; font-size: .81rem; }
 }

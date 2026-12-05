@@ -72,14 +72,14 @@ test('recovers documented PSA parameters and completed scan probes from legacy t
   assert.equal(replayOperationName(legacy), 'ECU scan');
   const total = legacyB78.ecus.filter(({ models }) => models.length).length;
   assert.match(replayPreview(await recoverReplayReading(legacy, catalog, 'Test adapter'))[0].value,
-    new RegExp('^' + total + ' of ' + total + ' checked'));
+    new RegExp('^' + total + ' of ' + total + ' ECU groups checked'));
   const end = legacy.exchanges.findIndex(({ request }) => request === '1081') + 1;
   assert.ok(end > 1);
   const interrupted = await recoverReplayReading({ ...legacy, exchanges: legacy.exchanges.slice(0, end) }, catalog, 'Test adapter');
   assert.equal(interrupted.outcome, 'interrupted');
   assert.ok(interrupted.ecus.length < total);
   assert.deepEqual(replayPreview(interrupted).slice(1), [
-    { label: 'Detected ECUs', value: '1' },
+    { label: 'Detected modules', value: '1' },
     { label: becb.name + ' (BECB)', value: 'ECU responded' },
   ]);
   const beforeKwpSessions = { ...parameters.entry,

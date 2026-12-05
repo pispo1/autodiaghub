@@ -7,6 +7,8 @@ import { clearSavedReadings, compareScans, deleteReading, hasReusablePsaScans, h
 import { runCanCommandBatch } from './psa.mjs';
 import { identifiedPsaModelKey } from './psa-decode.mjs';
 import { mountPsaView, renderPsaExplanations } from './psa-view.mjs';
+import { psaReportFile, supportsPsaReport } from './psa-report.mjs';
+import { activeVehicleProfileMetadata } from './vehicle-profiles.mjs';
 import { createSessionTrace, readSessionTrace, saveSessionTrace, sessionTraceFile, sessionTraceKey } from './session-trace.mjs';
 import { needsReplayCatalog, recoverReplayReading, replayDestination, replayDetectedRows, replayEntries, replayOperationName,
   replayPreview, replayRawText } from './session-replay.mjs';
@@ -37,6 +39,7 @@ const commandAllowStateChanges = element('adapter-command-allow-state-changes');
 const commandOutput = element('adapter-command-output');
 const historyMode = element('history-mode');
 const historyEcu = element('history-ecu');
+const historyVehicle = element('history-vehicle');
 const historyList = element('history-list');
 const historyBaseline = element('history-baseline');
 const historyDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
@@ -51,6 +54,8 @@ for (const mode of modes) {
 }
 historyMode.add(new Option('PSA ECU snapshots', 'PSA'));
 historyMode.add(new Option('PSA ECU scans', 'PSA-SCAN'));
+historyMode.add(new Option('PSA fault-code batches', 'PSA-DTCS'));
+historyMode.add(new Option('PSA dashboard readings', 'PSA-LIVE'));
 modePicker.value = '03';
 for (let slot = 0; slot < 8; slot++) {
   const mask = (1 << slot).toString(16).toUpperCase().padStart(2, '0');
@@ -227,6 +232,7 @@ async function runOperation(target, pendingMessage, operation) {
     firstExchange: trace.exchanges.length,
   };
   if (target.startsWith('psa-')) entry.context = psaView.traceContext(target !== 'psa-status');
+  if (target === 'scan-status') entry.context = profileForReading();
   trace.operations.push(entry);
   busy = true;
   renderControls();
@@ -444,6 +450,14 @@ function displayResult(result, mode) {
   status('scan-status', 'Read complete.', 'ready');
 }
 
+function profileForReading() {
+  try {
+    return psaView?.profileMetadata() ?? activeVehicleProfileMetadata(localStorage);
+  } catch {
+    return {};
+  }
+}
+
 function runScan(action) {
   const mode = currentMode();
   if (mode.infoOnly) return;
@@ -455,6 +469,7 @@ function runScan(action) {
     readAll: action === 'all',
   };
   const message = action === 'read' ? 'Reading mode $' + mode.id + '…' : 'Finding supported identifiers…';
+  const profile = profileForReading();
   return runOperation('scan-status', message, async (active) => {
     if (obdReadTime !== undefined) renderReadTime('obd-read-time', obdReadTime, 'Last reading');
     if (action !== 'read') clearSupported();
@@ -484,6 +499,7 @@ function runScan(action) {
     obdReadTime = Date.now();
     renderReadTime('obd-read-time', obdReadTime, 'Read at');
     pendingReading = makeReading(selection, { ...result, exchanges: traced.exchanges }, obdReadTime);
+    if (pendingReading) Object.assign(pendingReading, profile);
     element('save-actions').hidden = !pendingReading;
     return pendingReading;
   });
@@ -494,12 +510,15 @@ discover.addEventListener('click', () => runScan('discover'));
 readAll.addEventListener('click', () => runScan('all'));
 
 function readingLabel(reading) {
+  const vehicle = reading.vehicleProfileName || reading.vehicle;
+  if (reading.modeId === 'PSA-LIVE') return [vehicle, reading.variant, 'Dashboard reading'].join(' · ');
+  if (reading.modeId === 'PSA-DTCS') return [vehicle, reading.variant, 'Fault-code batch'].join(' · ');
   if (reading.modeId === 'PSA-SCAN') {
-    return [reading.vehicle, reading.variant, reading.pinPair && 'Pins ' + reading.pinPair,
+    return [vehicle, reading.variant, reading.pinPair && 'Pins ' + reading.pinPair,
       'Scan ' + reading.outcome].filter(Boolean).join(' · ');
   }
   if (reading.modeId === 'PSA') {
-    return [reading.vehicle, reading.variant, reading.ecu, reading.model].join(' · ');
+    return [vehicle, reading.variant, reading.ecu, reading.model].join(' · ');
   }
   const mode = modes.find(({ id }) => id === reading.modeId);
   const name = reading.identifier && identifierName(mode.id, Number.parseInt(reading.identifier, 16));
@@ -508,6 +527,7 @@ function readingLabel(reading) {
   if (reading.identifier) parts.push(mode.identifier + ' $' + reading.identifier);
   if (name) parts.push(name);
   if (reading.extra) parts.push((mode.id === '02' ? 'Frame $' : 'Sensor mask $') + reading.extra);
+  if (vehicle) parts.unshift(vehicle);
   return parts.join(' · ');
 }
 
@@ -600,6 +620,7 @@ function showSavedReading() {
   const download = element('history-download');
   download.hidden = !raw;
   download.textContent = selected.modeId === 'PSA-SCAN' ? 'Download scan' : 'Download raw exchange';
+  element('history-download-report').hidden = !supportsPsaReport(selected);
   element('history-no-exchange').hidden = Boolean(raw);
   const details = element('history-raw');
   details.hidden = !raw;
@@ -621,9 +642,17 @@ function showScanComparison() {
 }
 
 let hasCachedScans = false;
+const historyVehicleKey = (reading) => reading.vehicleProfileId ? 'profile:' + reading.vehicleProfileId : 'unassigned';
 
 function renderHistory(preferred = selectedHistoryKey) {
-  const matchingMode = savedReadings.filter(({ modeId }) => !historyMode.value || modeId === historyMode.value);
+  const previousVehicle = historyVehicle.value;
+  const vehicles = new Map(savedReadings.map(reading => [historyVehicleKey(reading), reading.vehicleProfileName || 'Unassigned readings']));
+  historyVehicle.replaceChildren(new Option('All vehicles', ''),
+    ...[...vehicles].map(([id, name]) => new Option(name, id)));
+  if (vehicles.has(previousVehicle)) historyVehicle.value = previousVehicle;
+  historyVehicle.disabled = vehicles.size === 0;
+  const matchingMode = savedReadings.filter(reading => (!historyMode.value || reading.modeId === historyMode.value) &&
+    (!historyVehicle.value || historyVehicleKey(reading) === historyVehicle.value));
   const ecus = [...new Set(matchingMode.map(({ ecu }) => ecu).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const preferredEcu = historyEcu.value;
   historyEcu.replaceChildren(new Option('All ECUs', ''));
@@ -692,6 +721,7 @@ function persistReading(reading, statusId) {
   }
   if (historyMode.value && historyMode.value !== reading.modeId) historyMode.value = '';
   if (historyEcu.value && historyEcu.value !== reading.ecu) historyEcu.value = '';
+  if (historyVehicle.value && historyVehicle.value !== historyVehicleKey(reading)) historyVehicle.value = '';
   status(statusId, 'Saved on this device.', 'ready');
   loadHistory(key);
   return true;
@@ -705,6 +735,7 @@ saveButton.addEventListener('click', () => {
 
 historyMode.addEventListener('change', () => renderHistory());
 historyEcu.addEventListener('change', () => renderHistory());
+historyVehicle.addEventListener('change', () => renderHistory());
 historyList.addEventListener('click', ({ target }) => {
   const button = target.closest('button[data-reading]');
   if (!button) return;
@@ -716,7 +747,7 @@ historyList.addEventListener('click', ({ target }) => {
 historyBaseline.addEventListener('change', showScanComparison);
 function downloadFile(file) {
   if (!file) return;
-  const url = URL.createObjectURL(new Blob([file.contents], { type: 'application/json' }));
+  const url = URL.createObjectURL(new Blob([file.contents], { type: file.type || 'application/json' }));
   const link = document.createElement('a');
   link.href = url;
   link.download = file.name;
@@ -1008,7 +1039,7 @@ element('history-export').addEventListener('click', () => {
 const historyFile = element('history-file');
 const historyImport = element('history-import');
 element('history-clear').addEventListener('click', () => {
-  if (!window.confirm('Delete all saved OBD-II readings, PSA ECU snapshots, and reusable and saved scans from this browser? This cannot be undone.')) return;
+  if (!window.confirm('Delete saved readings, fault-code batches, and reusable and saved scans from this browser? This cannot be undone.')) return;
   try {
     clearSavedReadings(localStorage);
     historyMode.value = '';
@@ -1049,6 +1080,10 @@ historyFile.addEventListener('change', async () => {
 element('history-download').addEventListener('click', () => {
   const reading = savedReadings.find(({ key }) => key === selectedHistoryKey);
   downloadFile(rawExchangeFile(reading));
+});
+element('history-download-report').addEventListener('click', () => {
+  const reading = savedReadings.find(({ key }) => key === selectedHistoryKey);
+  downloadFile(psaReportFile(reading));
 });
 element('history-copy').addEventListener('click', async () => {
   const key = selectedHistoryKey;

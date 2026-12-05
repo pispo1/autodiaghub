@@ -393,6 +393,7 @@ async function scanPsaOnce(session, variant, models, onResult, {
       const confirmedKey = result.identity?.key;
       const model = models[confirmedKey ?? matched[0]];
       if (includeFaults && (confirmedKey || matched.length === 1) && model.readDtcs && !shouldStop()) {
+        result.faultModelKey = confirmedKey ?? matched[0];
         try {
           const faults = await withTarget(session, model, active => readTargetDtcs(active, model));
           result.faults = faults.map(({ code }) => code);
@@ -501,11 +502,26 @@ export async function scanPsaEcus(session, variant, models, onResult, {
                 const evidence = ecu.models.find(({ key }) => key === candidate)?.variantEvidence;
                 if (identity.confidence === 'ambiguous' && evidence && evidence.request !== model.probe &&
                     readRequest.test(evidence.request)) {
-                  const extra = await readProbe(evidence.request);
-                  if (extra.data?.length) {
-                    accept({ request: evidence.request, data: extra.data, modelKeys: [candidate] });
-                    identity = correlatePsaIdentity(ecu.models, models, attempt.replies, project);
-                    if (model.identificationOnly) attempt.identity = identity;
+                  const check = { request: evidence.request, state: 'invalid' };
+                  attempt.variantCheck = check;
+                  try {
+                    const extra = await readProbe(evidence.request);
+                    if (extra.rejected !== undefined) {
+                      check.state = 'rejected';
+                      check.rejected = extra.rejected;
+                    } else if (extra.data?.length) {
+                      accept({ request: evidence.request, data: extra.data, modelKeys: [candidate] });
+                      identity = correlatePsaIdentity(ecu.models, models, attempt.replies, project);
+                      check.state = identity.confidence === 'high' ? 'matched' : 'unresolved';
+                      if (model.identificationOnly) attempt.identity = identity;
+                    }
+                  } catch (error) {
+                    check.error = error.message;
+                    if (!(error instanceof OBDReplyError)) {
+                      check.state = 'error';
+                      throw error;
+                    }
+                    check.state = error.kind === 'invalid' ? 'invalid' : 'no-reply';
                   }
                 }
               }
@@ -558,6 +574,7 @@ export async function scanPsaEcus(session, variant, models, onResult, {
       const model = definitions[key];
       if (includeFaults && (confirmedKey || (liveKeys.length === 1 && !model.requiresIdentification)) &&
           model?.readDtcs && !shouldStop()) {
+        result.faultModelKey = key;
         try {
           const faults = await withTarget(counted, model, active => readTargetDtcs(active, model), connectionProfiles[key]);
           result.faults = faults.map(({ code }) => code);
@@ -573,6 +590,40 @@ export async function scanPsaEcus(session, variant, models, onResult, {
 
 function extendedAddressSettings(address) {
   return [['ATTA' + address, 'ATTAF1'], ['ATCEA' + address, 'ATCEA'], ['ATFCSD' + address + '300000', 'ATFCSD300000']];
+}
+
+export function psaIdentificationRetryTarget(ecu, result, modelKey) {
+  if (result?.state !== 'detected') return;
+  const link = ecu?.models.find(({ key }) => key === modelKey);
+  if (!link?.variantEvidence) return;
+  const attempt = result.scenarios?.find(attempt => {
+    const identity = attempt.identity ?? result.identity;
+    return attempt.state === 'detected' && attempt.modelKeys?.includes(modelKey) &&
+      identity?.confidence === 'ambiguous' && identifiedPsaModelKey(identity) === modelKey;
+  });
+  if (attempt) return { link, attempt };
+}
+
+export async function retryPsaIdentification(session, ecu, models, modelKey, previous, project) {
+  const target = psaIdentificationRetryTarget(ecu, previous, modelKey);
+  if (!target) throw new Error('This ECU has no supported variant identification retry.');
+
+  let retry;
+  await scanPsaEcus(session, { ecus: [{ ...ecu, models: [target.link] }] }, models, (_, result) => { retry = result; },
+    { project });
+  if (identifiedPsaModelKey(retry?.identity) !== modelKey) return { retry };
+
+  const { requestId, responseId, extendedAddress } = target.attempt;
+  const scenarios = previous.scenarios.flatMap(attempt => {
+    if (attempt === target.attempt) return retry.scenarios;
+    if (attempt.requestId === requestId && attempt.responseId === responseId && attempt.extendedAddress === extendedAddress) return [];
+    return [attempt];
+  });
+  const replies = [...previous.replies.filter(({ modelKeys }) => !modelKeys?.includes(modelKey)), ...retry.replies];
+  return { retry, result: { ...previous, scenarios, replies,
+    connectionProfiles: { ...previous.connectionProfiles, ...retry.connectionProfiles },
+    identity: correlatePsaIdentity(ecu.models, models, replies, project),
+  } };
 }
 
 function unsupportedRouteSetting(error, address) {
@@ -715,6 +766,29 @@ async function readTargetDtcs(session, model) {
 export async function readPsaDtcs(session, model) {
   modelDtcServices(model);
   return withPsaAdapter(session, () => withTarget(session, model, active => readTargetDtcs(active, model)));
+}
+
+export async function readPsaDtcBatch(session, models, onProgress) {
+  const results = [];
+  let interruption;
+  try {
+    await withPsaAdapter(session, async () => {
+      for (const model of models) {
+        if (session.closed) throw new Error('The adapter disconnected.');
+        try {
+          const faults = await withTarget(session, model, active => readTargetDtcs(active, model));
+          results.push({ faults });
+        } catch (error) {
+          results.push({ error: error.message });
+          if (session.closed || !(error instanceof OBDReplyError)) throw error;
+        }
+        onProgress?.(results.length, models.length);
+      }
+    });
+  } catch (error) {
+    interruption = error.message;
+  }
+  return { results, interruption };
 }
 
 export async function clearPsaDtcs(session, model) {

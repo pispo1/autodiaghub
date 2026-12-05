@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- Organised PSA Diagnostics into Vehicle, Scan, ECU, and Dashboard subtabs and tightened mobile spacing. Opening a scan result goes directly to its ECU.
+
 ### Fixed
 
 - Raw diagnostic commands accepts pasted `AT SP 6` as `AT TP 6`, handles copied line-continuation markers, and explains why resets, routine control, or fault clears block a batch.
@@ -14,6 +18,13 @@
 
 ### Added
 
+- Added **My vehicles** to keep scans, presets, and history separate for named cars.
+- Added a **Live data dashboard** with persistent parameter pins, one-time and live updates, and saved readings.
+- Added offline, printable HTML reports for PSA scans and fault-code batches.
+- Added batch fault-code reads for selected verified PSA modules, with separate results and one save action.
+- Added **Retry identification** for verified modules with an unresolved variant and a documented variant check.
+- Added **Retry unverified ECUs** to check remaining previously detected ECU groups, with progress and a stop control.
+- Listed individual detected modules within PSA ECU groups and displayed the matched model, variant, and any failed variant follow-up.
 - Added B78 Phase 2 variant identification for BSI2010_EV, the voltage stabiliser, and both wipers using additional read-only identification fields.
 - Added **Reuse last scan** for PSA ECU responders, on-demand verification when opening an ECU, and **Force full rescan** for checking the complete profile again.
 - Added a one-run opt-in for UDS ECU resets, routine control, and clear-all in **Raw diagnostic commands**, with a warning and fault reads around the clear request.

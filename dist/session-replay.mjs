@@ -1,4 +1,4 @@
-import { isReading, makePsaReading, makePsaScan, makeReading, scanRows, scanSummary } from './history.mjs';
+import { isReading, makePsaReading, makePsaScan, makeReading, respondingModules, scanRows, scanSummary } from './history.mjs';
 import { readGeneralOBD } from './modes.mjs';
 import { readPsaDtcs, readPsaParameters, recordedPsaCommand, scanPsaEcus } from './psa.mjs';
 
@@ -82,7 +82,7 @@ export function needsReplayCatalog(entry) {
 
 export function replayDestination(entry) {
   const modeId = entry.reading?.modeId;
-  if (modeId === 'PSA' || modeId === 'PSA-SCAN' || needsReplayCatalog(entry)) return 'psa';
+  if (['PSA', 'PSA-SCAN', 'PSA-DTCS', 'PSA-LIVE'].includes(modeId) || needsReplayCatalog(entry)) return 'psa';
   if ((text(modeId) && /^0[1235679A]$/.test(modeId)) || /^Reading mode \$[0-9A-F]{2}$/.test(entry.name) ||
       entry.name === 'Finding supported identifiers') return 'obd';
   return null;
@@ -95,6 +95,7 @@ export function replayRawText(exchanges) {
 
 async function recoverPsa(recorded, entry, catalog, time, adapter) {
   const { vehicle, variant, ecu, model: key } = entry.context;
+  const profileMetadata = recordedVehicleProfile(entry);
   const car = catalog.vehicles.find(({ code }) => code === vehicle);
   const profile = car?.variants.find(({ id }) => id === variant);
   if (!profile?.scanAvailable) return null;
@@ -129,7 +130,7 @@ async function recoverPsa(recorded, entry, catalog, time, adapter) {
     const exchanges = entry.exchanges.map((exchange) => text(exchange.response) || text(exchange.error)
       ? exchange : { ...exchange, error: 'No reply recorded.' });
     return makePsaScan({ vehicle, variant: profile.label, variantId: variant, adapter, firmware: '—',
-      ecus, total, time, outcome, includeFaults, scanMode, exchanges });
+      ...profileMetadata, ecus, total, time, outcome, includeFaults, scanMode, exchanges });
   }
 
   const node = profile.ecus.find(({ id }) => id === ecu);
@@ -143,7 +144,7 @@ async function recoverPsa(recorded, entry, catalog, time, adapter) {
       entry.exchanges.some(({ request }) => request === '1003') ? '1003' : 'default',
   } };
   const context = { vehicle, variant: profile.label, variantId: variant, ecu: node.name + ' (' + node.id + ')',
-    model: link.name, modelKey: key, protocol: model.protocol, exchanges: entry.exchanges };
+    ...profileMetadata, model: link.name, modelKey: key, protocol: model.protocol, exchanges: entry.exchanges };
   if (entry.name === 'Reading ECU trouble codes') {
     const faults = await readPsaDtcs(recorded, model);
     return makePsaReading(context, faults.length ? faults.map((fault) => ({
@@ -162,6 +163,11 @@ async function recoverPsa(recorded, entry, catalog, time, adapter) {
   return makePsaReading({ ...context, explanations }, rows, time);
 }
 
+function recordedVehicleProfile(entry) {
+  const { vehicleProfileId, vehicleProfileName } = entry.context || {};
+  return text(vehicleProfileId) && text(vehicleProfileName) ? { vehicleProfileId, vehicleProfileName } : {};
+}
+
 export async function recoverReplayReading(entry, catalog, adapter) {
   if (!entry.exchanges.length) return null;
   if (entry.reading) {
@@ -178,7 +184,7 @@ export async function recoverReplayReading(entry, catalog, adapter) {
     const reading = selection
       ? makeReading(selection, { ...await readGeneralOBD(recorded, selection), exchanges: entry.exchanges }, time)
       : catalog && needsReplayCatalog(entry) ? await recoverPsa(recorded, entry, catalog, time, adapter) : null;
-    return recorded.done() ? reading ?? null : null;
+    return recorded.done() && reading ? { ...reading, ...recordedVehicleProfile(entry) } : null;
   } catch {
     return null;
   }
@@ -195,6 +201,7 @@ export function replayPreview(reading) {
 
 export function replayDetectedRows(scan) {
   const ecus = scan.ecus.filter(({ state }) => state === 'detected');
-  return [{ label: 'Detected ECUs', value: ecus.length ? String(ecus.length) : '0 · None detected' },
+  const modules = ecus.reduce((count, ecu) => count + respondingModules(ecu).length, 0);
+  return [{ label: 'Detected modules', value: modules ? String(modules) : '0 · None detected' },
     ...scanRows({ ecus })];
 }

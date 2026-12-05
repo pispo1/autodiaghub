@@ -14,6 +14,8 @@ Match the iCar Pro 2S command and response UUIDs on service `18F0` so discovery 
 
 Serve a static app over HTTPS and test service worker caching in Safari with beacio enabled. Once cached, the app should reopen offline and process vehicle replies locally. [Service worker guide](https://developer.mozilla.org/en-US/docs/Web/API/Service_Worker_API/Using_Service_Workers)
 
+Give named vehicles a local ID independent of their PSA catalog definition. Tag readings with that ID, and scope scan reuse and dashboard pins to it. Switching named vehicles invalidates live verification. Existing readings with no vehicle ID stay unassigned.
+
 ## D-003. Validate adapter health and one generic OBD-II read first
 
 **Status** · Proposed first milestone.

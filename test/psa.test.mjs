@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   clearPsaDtcs, decodePsaDtcs, decodePsaParameter, ecuIdentificationIds, parsePsaResponse,
-  readPsaDtcs, readPsaParameters, runCanCommandBatch, scanPsaEcus,
+  readPsaDtcBatch, readPsaDtcs, readPsaParameters, retryPsaIdentification, runCanCommandBatch, scanPsaEcus,
 } from '../dist/psa.mjs';
 import { diagnosticPinout } from '../dist/psa-view.mjs';
 
@@ -332,6 +332,38 @@ test('reads legacy PSA KWP codes and verifies the addressed ECU after clearing',
   assert.ok(session.commands.includes('ATCRA652'));
 });
 
+test('batch DTC reads keep empty lists and ECU failures separate and continue to the next target', async () => {
+  const missing = { ...esp, requestId: '6A8', responseId: '688' };
+  const session = adapter(new Map([
+    ['6AD/190209', '68D 03 59 02 FF'],
+    ['752/10C0', '652 02 50 C0'], ['752/1081', '652 02 50 81'],
+    ['752/17FF00', '652 05 57 01 05 62 09'],
+  ]));
+  const progress = [];
+  const { results, interruption } = await readPsaDtcBatch(session, [esp, missing, legacyBsi],
+    (done, total) => progress.push([done, total]));
+  assert.equal(interruption, undefined);
+  assert.deepEqual(results[0], { faults: [] });
+  assert.match(results[1].error, /No response/);
+  assert.equal(results[2].faults[0].code, 'P0562');
+  assert.deepEqual(progress, [[1, 3], [2, 3], [3, 3]]);
+  assert.deepEqual(session.commands.filter(command => !command.startsWith('AT')), ['190209', '190209', '10C0', '17FF00', '1081']);
+  assert.equal(session.commands.at(-1), 'ATTP0');
+});
+
+test('batch DTC reads retain completed results and stop when a diagnostic session cannot be restored', async () => {
+  const session = adapter(new Map([
+    ['6AD/190209', '68D 03 59 02 FF'], ['752/10C0', '652 02 50 C0'], ['752/17FF00', '652 02 57 00'],
+  ]));
+  const third = { ...esp, requestId: '6A8', responseId: '688' };
+  const { results, interruption } = await readPsaDtcBatch(session, [esp, legacyBsi, third]);
+  assert.deepEqual(results[0], { faults: [] });
+  assert.match(results[1].error, /restore the ECU/);
+  assert.match(interruption, /restore the ECU/);
+  assert.ok(!session.commands.includes('ATSH6A8'));
+  assert.equal(session.commands.at(-1), 'ATTP0');
+});
+
 test('UDS clear is sent once and verified with a fresh read on the same ECU', async () => {
   assert.equal(esp.clearDtcs, true);
   const session = adapter(new Map([
@@ -517,17 +549,27 @@ test('B78 BSI uses the secondary hardware reference already in its identificatio
 
 test('B78 stabiliser resolves an ambiguous hardware reference only with a matching KWP edition reply', async () => {
   const stabiliser = phase2.ecus.find(({ id }) => id === 'DMTR');
-  for (const [edition, expected] of [['06E4', 'B78_V1'], ['06D3', 'B78_V3'], ['FFFF', undefined], [undefined, undefined]]) {
+  const cases = [
+    ['06E4', 'B78_V1', 'matched'], ['06D3', 'B78_V3', 'matched'],
+    ['FFFF', undefined, 'unresolved'], [undefined, undefined, 'no-reply'],
+    ['negative', undefined, 'rejected'],
+  ];
+  for (const [edition, expected, state] of cases) {
+    const editionReply = edition === 'negative' ? '69C 03 7F 21 31' :
+      edition && identityCanFrames('69C', ['61', 'FE', ...Array(11).fill('00'), ...edition.match(/../g), ...Array(11).fill('00')]);
     const session = comparisonAdapter(({ command }) => ({
       '81': '69C 03 C1 00 00', '82': '69C 01 C2',
       '2180': identityCanFrames('69C', ['61', '80', '96', '74', '56', '67', '80', ...Array(17).fill('00')]),
-      '21FE': edition && identityCanFrames('69C', ['61', 'FE', ...Array(11).fill('00'), ...edition.match(/../g), ...Array(11).fill('00')]),
+      '21FE': editionReply,
     })[command]);
     let result;
     await scanPsaEcus(session, { ecus: [stabiliser] }, catalog.models, (_, value) => { result = value; }, { project: 'B78' });
     assert.equal(result.state, 'detected');
     assert.equal(result.identity.variant, expected);
     assert.equal(result.identity.confidence, expected ? 'high' : 'ambiguous');
+    assert.equal(result.scenarios[0].variantCheck.state, state);
+    assert.equal(result.scenarios[0].variantCheck.request, '21FE');
+    if (state === 'rejected') assert.equal(result.scenarios[0].variantCheck.rejected, 0x31);
     assert.deepEqual(session.commands.filter(command => !command.startsWith('AT')), ['81', '2180', '21FE', '82']);
   }
 });
@@ -592,6 +634,39 @@ test('the regular B78 scan isolates the five missing ECUs and BPGA by selector',
     ];
     assert.deepEqual(session.commands.slice(index, index + expected.length), expected);
   }
+});
+
+test('retrying a wiper variant only probes its selector and preserves the other wiper', async () => {
+  const ecu = phase2.ecus.find(({ id }) => id === 'ESV');
+  const left = ecu.models.find(({ name }) => name === 'MOTEV_UDS');
+  function adapterFor({ leftReply = true, leftDirection } = {}) {
+    let selector;
+    return comparisonAdapter(({ command }) => {
+      if (command.startsWith('ATCEA')) selector = command.slice(5);
+      if (command === '22F080' && selector === '72') return additionalIdentityReply('710', '9816172880', '72');
+      if (command === '22F080' && selector === '71' && leftReply) return additionalIdentityReply('710', '9816172980', '71');
+      if (command === '22D400' && selector === '72') return '710 72 04 62 D4 00 01';
+      if (command === '22D400' && selector === '71' && leftDirection) return '710 71 04 62 D4 00 ' + leftDirection;
+    });
+  }
+  let original;
+  await scanPsaEcus(adapterFor(), { ecus: [ecu] }, catalog.models, (_, value) => { original = value; }, { project: 'B78' });
+  assert.deepEqual(original.scenarios.map(attempt => attempt.identity.variant), ['B78_V5', undefined]);
+
+  const unmatched = await retryPsaIdentification(adapterFor({ leftReply: false }), ecu, catalog.models, left.key, original, 'B78');
+  assert.equal(unmatched.retry.state, 'no-reply');
+  assert.equal(unmatched.result, undefined);
+
+  const session = adapterFor({ leftDirection: '02' });
+  const { result } = await retryPsaIdentification(session, ecu, catalog.models, left.key, original, 'B78');
+  assert.equal(result.state, 'detected');
+  assert.strictEqual(result.scenarios[0], original.scenarios[0]);
+  assert.deepEqual(result.scenarios.map(attempt => attempt.identity.variant), ['B78_V5', 'B78_V6']);
+  assert.equal(original.scenarios[1].identity.variant, undefined);
+  assert.deepEqual(session.commands.filter(command => command.startsWith('ATSH') || !command.startsWith('AT')),
+    ['ATSH730', '22F080', '22D400']);
+  assert.deepEqual(session.commands.filter(command => /^ATCEA[0-9A-F]{2}$/.test(command)), ['ATCEA71']);
+  assert.equal(session.commands.at(-1), 'ATTP0');
 });
 
 test('regular B78 scan identifies the touchscreen, VCI and COM2008P on their own routes', async () => {

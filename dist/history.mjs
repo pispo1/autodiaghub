@@ -1,3 +1,5 @@
+import { identifiedPsaModelKey } from './psa-decode.mjs';
+
 const keyPrefix = 'autodiaghub:reading:v1:';
 const scanReusePrefix = 'autodiaghub:psa-last-scan:v1:';
 const backupFormat = 'autodiaghub-history';
@@ -12,21 +14,47 @@ export const scanStateLabels = {
   'no-reply': 'No matching reply',
 };
 
+const psaModuleNames = {
+  MOTED_UDS: 'Right front wiper', MOTEV_UDS: 'Left front wiper',
+  COM2008P: 'Steering column switch module', VCI: 'Steering wheel controls',
+};
+
+export const psaModuleName = (model, groupName) => Object.hasOwn(psaModuleNames, model) ? psaModuleNames[model] : groupName;
+
+const variantCheckLabels = {
+  matched: 'Variant identified', unresolved: 'Reply received · variant unresolved',
+  rejected: 'Request rejected', invalid: 'Invalid reply', 'no-reply': 'No matching reply', error: 'Request interrupted',
+};
+const formatNrc = (code) => 'NRC $' + code.toString(16).toUpperCase().padStart(2, '0');
+
+export function variantCheckStatus(check) {
+  return [variantCheckLabels[check.state], check.rejected === undefined ? '' : formatNrc(check.rejected)]
+    .filter(Boolean).join(' · ');
+}
+
 const validConnectionProfile = profile => profile && ['fixed', 'variable'].includes(profile.framing) &&
   ['default', '1003', '10C0', '81'].includes(profile.session);
 const validScenario = attempt => validConnectionProfile(attempt) && typeof attempt.id === 'string' &&
   typeof attempt.request === 'string' && typeof attempt.requestId === 'string' && typeof attempt.responseId === 'string' &&
   ['detected', 'rejected', 'invalid', 'no-reply', 'unsupported', 'skipped', 'error'].includes(attempt.state) &&
-  optionalText(attempt.error) && (attempt.rejected === undefined ||
+  optionalText(attempt.error) && (attempt.variantCheck === undefined || validVariantCheck(attempt.variantCheck)) && (attempt.rejected === undefined ||
     (Number.isInteger(attempt.rejected) && attempt.rejected >= 0 && attempt.rejected <= 255));
+
+function validVariantCheck(check) {
+  return check && /^(?:21[0-9A-F]{2}|22[0-9A-F]{4})$/.test(check.request) && Object.hasOwn(variantCheckLabels, check.state) &&
+    optionalText(check.error) && (check.rejected === undefined ||
+      (Number.isInteger(check.rejected) && check.rejected >= 0 && check.rejected <= 255));
+}
 
 function validScan(scan) {
   return [scan.vehicle, scan.variant, scan.variantId, scan.adapter, scan.firmware].every(value => typeof value === 'string') &&
+    [undefined, 'unverified'].includes(scan.scope) &&
     [undefined, 'variable', 'quick', 'compare', 'legacy'].includes(scan.scanMode) &&
     [undefined, '', '6/14', '3/8'].includes(scan.pinPair) && ['complete', 'stopped', 'interrupted'].includes(scan.outcome) &&
     Number.isInteger(scan.total) && scan.total > 0 && Array.isArray(scan.ecus) && scan.ecus.length <= scan.total &&
     scan.ecus.every(ecu => typeof ecu?.id === 'string' && typeof ecu.name === 'string' &&
       typeof ecu.state === 'string' && Object.hasOwn(scanStateLabels, ecu.state) && optionalText(ecu.faultError) &&
+      optionalText(ecu.faultModelKey) &&
       (ecu.scenarios === undefined || (Array.isArray(ecu.scenarios) && ecu.scenarios.every(validScenario))) &&
       (ecu.connectionProfiles === undefined || (ecu.connectionProfiles && typeof ecu.connectionProfiles === 'object' &&
         !Array.isArray(ecu.connectionProfiles) && Object.values(ecu.connectionProfiles).every(validConnectionProfile))) &&
@@ -58,6 +86,7 @@ export function isReading(reading) {
       !Number.isFinite(new Date(reading.time).getTime()) || typeof reading.protocol !== 'string') {
     return false;
   }
+  if (!optionalText(reading.vehicleProfileId) || !optionalText(reading.vehicleProfileName)) return false;
   if (reading.exchanges !== undefined && !hasExchanges(reading.exchanges)) return false;
   if (!optionalText(reading.ecu) || !optionalText(reading.identifier) || !optionalText(reading.extra) ||
       (reading.rows !== undefined && !validRows(reading.rows)) ||
@@ -65,6 +94,16 @@ export function isReading(reading) {
       (reading.codes !== undefined && (!Array.isArray(reading.codes) ||
         !reading.codes.every((code) => typeof code === 'string' && codePattern.test(code))))) return false;
   if (reading.modeId === 'PSA-SCAN') return validScan(reading);
+  if (reading.modeId === 'PSA-LIVE') {
+    return [reading.vehicle, reading.variant, reading.variantId].every(value => typeof value === 'string' && value) && hasRows(reading);
+  }
+  if (reading.modeId === 'PSA-DTCS') {
+    return [reading.vehicle, reading.variant, reading.variantId].every(value => typeof value === 'string' && value) &&
+      hasRows(reading) && optionalText(reading.interruption) &&
+      (reading.modules === undefined || (Array.isArray(reading.modules) && reading.modules.length > 0 &&
+        reading.modules.every(module => module && [module.name, module.route, module.model, module.summary]
+          .every(value => typeof value === 'string') && optionalText(module.variant) && validRows(module.details))));
+  }
   if (codeModes.includes(reading.modeId)) return Array.isArray(reading.codes);
   if (reading.modeId === 'PSA') {
     return ['vehicle', 'variant', 'ecu', 'model'].every((key) => typeof reading[key] === 'string' && reading[key]) &&
@@ -77,10 +116,12 @@ export function isReading(reading) {
     hasRows(reading);
 }
 
-export function makePsaReading({ vehicle, variant, variantId, ecu, model, modelKey, protocol, exchanges, explanations }, rows, time = Date.now()) {
+export function makePsaReading({ vehicle, variant, variantId, ecu, model, modelKey, protocol, exchanges, explanations,
+  vehicleProfileId, vehicleProfileName }, rows, time = Date.now()) {
   const reading = { modeId: 'PSA', vehicle, variant, ecu, model, protocol, time, rows };
   if (variantId !== undefined) reading.variantId = variantId;
   if (modelKey !== undefined) reading.modelKey = modelKey;
+  if (vehicleProfileId) Object.assign(reading, { vehicleProfileId, vehicleProfileName });
   if (exchanges?.length) reading.exchanges = exchanges;
   if (explanations?.length) reading.explanations = explanations;
   return isReading(reading) ? reading : null;
@@ -91,26 +132,73 @@ export function makePsaScan(details) {
   return isReading(scan) ? scan : null;
 }
 
+export function makePsaDtcBatch(details) {
+  const batch = { modeId: 'PSA-DTCS', protocol: 'PSA diagnostics', ...details };
+  return isReading(batch) ? batch : null;
+}
+
+export function makePsaLiveReading(details) {
+  const reading = { modeId: 'PSA-LIVE', protocol: 'PSA diagnostics', ...details };
+  return isReading(reading) ? reading : null;
+}
+
+export function respondingModules(ecu) {
+  if (ecu.state !== 'detected') return [];
+  const routes = new Map();
+  for (const attempt of ecu.scenarios || []) {
+    if (attempt.state !== 'detected') continue;
+    const route = [attempt.requestId + ' → ' + attempt.responseId, attempt.extendedAddress && 'L' + attempt.extendedAddress]
+      .filter(Boolean).join(' · ');
+    if (!routes.has(route)) routes.set(route, []);
+    routes.get(route).push(attempt);
+  }
+  if (!routes.size) routes.set('', []);
+  return [...routes].map(([route, attempts]) => {
+    const candidates = new Set(attempts.length ? attempts.flatMap(attempt => attempt.modelKeys || []) : ecu.modelKeys || []);
+    const identities = attempts.map(attempt => attempt.identity);
+    if (!attempts.length || candidates.has(identifiedPsaModelKey(ecu.identity))) identities.push(ecu.identity);
+    const matchedKeys = new Set(identities.map(identifiedPsaModelKey).filter(Boolean));
+    const identified = matchedKeys.size === 1;
+    const modelKey = identified ? [...matchedKeys][0] : candidates.size === 1 ? [...candidates][0] : undefined;
+    const variants = new Set(identities.filter(identity => identifiedPsaModelKey(identity) === modelKey)
+      .map(identity => identity?.variant).filter(Boolean));
+    const variantCheck = attempts.find(attempt => attempt.variantCheck?.state === 'matched')?.variantCheck ??
+      attempts.find(attempt => attempt.variantCheck)?.variantCheck;
+    return { route, modelKey, identified, variant: identified && variants.size === 1 ? [...variants][0] : undefined,
+      variantCheck, attempts };
+  });
+}
+
 export function scanSummary(scan) {
-  const confirmed = scan.ecus.filter(({ state }) => state === 'detected').length;
-  const responded = confirmed + scan.ecus.filter(({ state }) => state === 'rejected').length;
-  return scan.ecus.length + ' of ' + scan.total + ' checked · ' + responded + ' responded · ' + confirmed + ' confirmed responders';
+  const detected = scan.ecus.filter(({ state }) => state === 'detected');
+  const modules = detected.reduce((count, ecu) => count + respondingModules(ecu).length, 0);
+  const rejected = scan.ecus.filter(({ state }) => state === 'rejected').length;
+  const moduleCount = modules + (modules === 1 ? ' module' : ' modules');
+  const groupCount = detected.length + (detected.length === 1 ? ' group' : ' groups');
+  return [scan.scope === 'unverified' ? 'Verification' : '',
+    scan.ecus.length + ' of ' + scan.total + (scan.total === 1 ? ' ECU group checked' : ' ECU groups checked'),
+    moduleCount + ' detected in ' + groupCount, rejected ? rejected + ' rejected' : '']
+    .filter(Boolean).join(' · ');
 }
 
 export function scanRows(scan) {
   return scan.ecus.flatMap(({ name, id, state, rejected, faults, faultError, scenarios = [] }) => [{
     label: name + ' (' + id + ')',
     value: [scanStateLabels[state], rejected === undefined || state !== 'rejected' ? '' :
-      'NRC $' + rejected.toString(16).toUpperCase().padStart(2, '0'),
+      formatNrc(rejected),
     faults ? (faults.join(', ') || 'No matching fault codes') : faultError].filter(Boolean).join(' · '),
-  }, ...scenarios.map(attempt => ({
+  }, ...scenarios.flatMap(attempt => [{
     label: id + ' · ' + (attempt.framing === 'variable' ? 'Variable DLC' : 'Fixed DLC') + ' · ' +
       (attempt.session === 'default' ? 'Default session' : '$' + attempt.session) + ' · $' + attempt.request +
       (attempt.extendedAddress ? ' · L' + attempt.extendedAddress : ''),
     value: [scanStateLabels[attempt.state] || attempt.state,
-      attempt.rejected === undefined ? '' : 'NRC $' + attempt.rejected.toString(16).toUpperCase().padStart(2, '0'),
+      attempt.rejected === undefined ? '' : formatNrc(attempt.rejected),
       attempt.identity?.variant, attempt.error].filter(Boolean).join(' · '),
-  }))]);
+  }, ...(attempt.variantCheck ? [{
+    label: id + ' · Variant check $' + attempt.variantCheck.request +
+      (attempt.extendedAddress ? ' · L' + attempt.extendedAddress : ''),
+    value: variantCheckStatus(attempt.variantCheck),
+  }] : [])])]);
 }
 
 export function compareScans(previous, selected) {
@@ -139,7 +227,7 @@ export function compareScans(previous, selected) {
 export function scanBaselines(readings, selected) {
   return readings.slice(readings.indexOf(selected) + 1).filter(reading =>
     reading.modeId === 'PSA-SCAN' && reading.vehicle === selected.vehicle && reading.variantId === selected.variantId &&
-    reading.pinPair === selected.pinPair);
+    reading.vehicleProfileId === selected.vehicleProfileId && reading.pinPair === selected.pinPair);
 }
 
 export function makeReading(selection, result, time = Date.now()) {
@@ -222,27 +310,29 @@ export function listReadings(storage) {
   return readings.sort((a, b) => b.time - a.time || a.key.localeCompare(b.key));
 }
 
-const scanReuseKey = (vehicle, variantId) => scanReusePrefix + JSON.stringify([vehicle, variantId]);
+const scanReuseKey = (vehicle, variantId, profileId) => scanReusePrefix +
+  JSON.stringify(profileId ? [vehicle, variantId, profileId] : [vehicle, variantId]);
 const reusableScan = ({ time, ecus }) => ({ time, ids: ecus.filter(ecu => ecu.state === 'detected').map(ecu => ecu.id) });
+const isCompleteFullScan = (scan) => scan?.modeId === 'PSA-SCAN' && scan.outcome === 'complete' && scan.scope === undefined;
 
 export function saveReusablePsaScan(storage, scan) {
-  if (scan?.modeId !== 'PSA-SCAN' || scan.outcome !== 'complete') return;
-  const key = scanReuseKey(scan.vehicle, scan.variantId);
-  const existing = latestReusablePsaScan(storage, scan.vehicle, scan.variantId, []);
+  if (!isCompleteFullScan(scan)) return;
+  const key = scanReuseKey(scan.vehicle, scan.variantId, scan.vehicleProfileId);
+  const existing = latestReusablePsaScan(storage, scan.vehicle, scan.variantId, [], scan.vehicleProfileId);
   if (!existing || scan.time >= existing.time) storage.setItem(key, JSON.stringify(reusableScan(scan)));
 }
 
-export function latestReusablePsaScan(storage, vehicle, variantId, readings = listReadings(storage)) {
+export function latestReusablePsaScan(storage, vehicle, variantId, readings = listReadings(storage), profileId) {
   let cached;
   try {
-    const data = JSON.parse(storage.getItem(scanReuseKey(vehicle, variantId)));
+    const data = JSON.parse(storage.getItem(scanReuseKey(vehicle, variantId, profileId)));
     if (data && Number.isFinite(data.time) && Number.isFinite(new Date(data.time).getTime()) &&
         Array.isArray(data.ids) && data.ids.every(id => typeof id === 'string')) cached = data;
   } catch {
     // A damaged or unavailable cache can be replaced by a completed history scan.
   }
-  const saved = readings.find(scan => scan.modeId === 'PSA-SCAN' && scan.outcome === 'complete' &&
-    scan.vehicle === vehicle && scan.variantId === variantId);
+  const saved = readings.find(scan => isCompleteFullScan(scan) &&
+    scan.vehicle === vehicle && scan.variantId === variantId && scan.vehicleProfileId === profileId);
   return saved && (!cached || saved.time > cached.time) ? reusableScan(saved) : cached;
 }
 
@@ -318,7 +408,8 @@ export function trendFor(readings, selected) {
   const sample = liveSample(selected);
   if (!sample) return null;
   const points = readings.flatMap((reading) => {
-    if (reading.identifier !== selected.identifier || reading.protocol !== selected.protocol) return [];
+    if (reading.identifier !== selected.identifier || reading.protocol !== selected.protocol ||
+        reading.vehicleProfileId !== selected.vehicleProfileId) return [];
     const entry = liveSample(reading);
     return entry?.label === sample.label && entry.unit === sample.unit
       ? [{ time: reading.time, value: entry.value }]

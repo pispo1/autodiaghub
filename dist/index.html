@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="brand">
       <span class="brand-mark" aria-hidden="true">AD</span> AutoDiagHub
-      <small id="app-version" class="app-version">v53</small>
+      <small id="app-version" class="app-version">v60</small>
     </div>
     <div class="cache-controls">
       <span id="offline" class="offline" role="status">Checking offline availability…</span>
@@ -133,170 +133,235 @@
       <summary>PSA Diagnostics</summary>
       <div id="psa-recorded" hidden></div>
       <div id="psa-live" class="psa-controls">
-      <p id="psa-source-status" class="read-status" role="status">Open to browse the offline PSA-RE vehicle catalog.</p>
-      <div id="psa-controls" class="psa-controls" hidden>
-        <div class="field">
-          <label for="psa-vehicle-search">Find a vehicle</label>
-          <input id="psa-vehicle-search" type="search" autocomplete="off" placeholder="Make, model, or project code">
-          <p id="psa-vehicle-matches" class="read-status" role="status"></p>
-        </div>
-        <div class="history-controls">
-          <div class="field">
-            <label for="psa-vehicle">Vehicle</label>
-            <select id="psa-vehicle"></select>
+        <p id="psa-source-status" class="read-status" role="status">Open to browse the offline PSA-RE vehicle catalog.</p>
+        <div id="psa-controls" class="psa-controls" hidden>
+          <div id="psa-workspace-tabs" class="psa-workspace-tabs" role="tablist" aria-label="PSA workflows">
+            <button type="button" role="tab" id="psa-tab-vehicle" aria-selected="true" aria-controls="psa-workspace-vehicle">Vehicle</button>
+            <button type="button" role="tab" id="psa-tab-scan" aria-selected="false" tabindex="-1" aria-controls="psa-workspace-scan" disabled>Scan</button>
+            <button type="button" role="tab" id="psa-tab-ecu" aria-selected="false" tabindex="-1" aria-controls="psa-workspace-ecu" disabled>ECU</button>
+            <button type="button" role="tab" id="psa-tab-dashboard" aria-selected="false" tabindex="-1" aria-controls="psa-workspace-dashboard" disabled>Dashboard</button>
           </div>
-          <div class="field">
-            <label for="psa-variant">Variant</label>
-            <select id="psa-variant"></select>
-          </div>
-        </div>
-        <p id="psa-aliases" class="read-status"></p>
-        <div id="psa-vehicle-data" class="psa-controls" hidden>
-          <p id="psa-profile"></p>
-          <div class="psa-pinout" aria-labelledby="psa-pinout-title">
-            <h2 id="psa-pinout-title">Diagnostic connector</h2>
-            <p id="psa-pinout"></p>
-            <a id="psa-pinout-source" class="source-links" hidden>Pinout reference</a>
-          </div>
-          <div id="psa-scan-options" class="psa-controls">
-            <label class="checkbox-row"><input id="psa-include-faults" type="checkbox"> Include fault codes where the ECU model is unambiguous</label>
-            <div class="actions">
-              <button id="psa-reuse-scan" type="button" hidden disabled>Reuse last scan</button>
-              <button id="psa-scan" class="primary" type="button" disabled>Scan ECUs</button>
-              <button id="psa-stop-scan" type="button" hidden>Stop after current ECU</button>
-            </div>
-          </div>
-          <progress id="psa-progress" aria-label="ECU scan progress" hidden></progress>
-          <p id="psa-status" class="read-status" role="status"></p>
-          <div id="psa-responding" class="psa-controls" hidden>
-            <h2>ECU scan results</h2>
-            <div id="psa-result-filters" class="actions" role="group" aria-label="Filter ECU scan results">
-              <button type="button" data-state="detected" aria-pressed="true">Responded</button>
-              <button type="button" data-state="rejected" aria-pressed="false">Rejected</button>
-              <button type="button" data-state="no-reply" aria-pressed="false">No reply</button>
-              <button type="button" data-state="invalid" aria-pressed="false" hidden>Invalid reply</button>
-            </div>
-            <p id="psa-filter-status" class="read-status" role="status"></p>
-            <ul id="psa-responders"></ul>
-          </div>
-          <div id="psa-scan-save-actions" class="actions" hidden>
-            <button id="psa-save-scan" type="button">Save scan</button>
-            <button id="psa-download-scan" type="button" hidden>Download scan</button>
-          </div>
-          <p id="psa-scan-save-status" class="read-status" role="status"></p>
-          <p id="psa-empty-catalog" class="read-status" hidden>PSA-RE has no ECU inventory for this variant.</p>
-          <h2 id="psa-ecu-title" tabindex="-1" hidden></h2>
-          <p id="psa-ecu-response" class="read-status"></p>
-          <div class="actions"><button id="psa-retry" type="button" hidden disabled>Retry this ECU</button></div>
-          <p id="psa-retry-status" class="read-status" role="status"></p>
-          <div class="field" id="psa-model-field" hidden>
-            <label for="psa-model">ECU model</label>
-            <select id="psa-model"></select>
-          </div>
-          <details id="psa-ecu-details" open hidden>
-            <summary>Overview</summary>
-            <p id="psa-ecu-info"></p>
-            <dl id="psa-identification" hidden></dl>
-            <dl id="psa-references" hidden></dl>
-          </details>
-          <div id="psa-read" class="psa-controls" hidden>
-            <div class="actions">
-              <button id="psa-read-dtcs" class="primary" type="button" disabled>Read fault codes</button>
-              <button id="psa-identify" type="button" hidden disabled>Identify ECU</button>
-              <button id="psa-clear-dtcs" type="button" hidden disabled>Clear ECU DTCs</button>
-            </div>
-            <details id="psa-parameter-details">
-              <summary>Parameters</summary>
-              <fieldset id="psa-parameter-field">
-                <div class="field">
-                  <label for="psa-parameter-search">Search by name or ID</label>
-                  <input id="psa-parameter-search" type="search" autocomplete="off">
-                </div>
-                <p id="psa-parameter-count" role="status"></p>
-                <div id="psa-parameters" class="parameter-list"></div>
-              </fieldset>
-              <div class="parameter-read-bar">
-                <span id="psa-selected-count" aria-live="polite">0 selected</span>
-                <button id="psa-clear-selection" type="button" disabled>Clear selection</button>
-                <button id="psa-read-parameter" class="primary" type="button" disabled>Read selected</button>
+          <p id="psa-profile" class="psa-context read-status"></p>
+          <section id="psa-workspace-vehicle" class="psa-workspace" role="tabpanel" aria-labelledby="psa-tab-vehicle">
+            <details class="psa-disclosure">
+              <summary>My vehicles</summary>
+              <div class="field">
+                <label for="psa-vehicle-profile">Saved vehicle</label>
+                <select id="psa-vehicle-profile"><option value="">No saved vehicle selected</option></select>
               </div>
-            </details>
-            <details id="psa-config-details">
-              <summary>Configuration</summary>
-              <fieldset id="psa-config-field">
+              <form id="psa-vehicle-profile-form" class="psa-controls">
                 <div class="field">
-                  <label for="psa-config-search">Search by name, field, or ID</label>
-                  <input id="psa-config-search" type="search" autocomplete="off">
+                  <label for="psa-vehicle-profile-name">Name for the current vehicle and variant</label>
+                  <input id="psa-vehicle-profile-name" maxlength="60" required autocomplete="off">
                 </div>
-                <p id="psa-config-count" role="status"></p>
-                <div id="psa-config-items" class="parameter-list"></div>
-              </fieldset>
-              <div class="parameter-read-bar">
-                <span id="psa-config-selected" aria-live="polite">0 selected</span>
-                <button id="psa-config-clear" type="button" disabled>Clear selection</button>
-                <button id="psa-read-config" class="primary" type="button" disabled>Read configuration</button>
-              </div>
-            </details>
-              <div id="psa-clear-confirmation" class="psa-controls" hidden>
-                <p id="psa-clear-target"></p>
-                <p>This clears all fault codes in the selected ECU and may erase its freeze-frame data.</p>
-                <div class="actions">
-                  <button id="psa-cancel-clear" type="button">Cancel</button>
-                  <button id="psa-confirm-clear" type="button">Clear this ECU’s codes</button>
-                </div>
-              </div>
-              <p id="psa-read-status" class="read-status" role="status"></p>
-            <time id="psa-read-time" class="read-time" hidden></time>
-            <dl id="psa-values" hidden></dl>
-            <div id="psa-explanations" class="parameter-explanations" hidden></div>
-              <div class="actions" id="psa-save-actions" hidden>
-                <button id="psa-save" type="button">Save ECU snapshot</button>
-              </div>
-              <p id="psa-save-status" class="read-status" role="status"></p>
-          </div>
-          <div id="psa-model-sections" class="psa-controls" hidden>
-            <details>
-              <summary>Raw data</summary>
-              <button id="psa-download-exchange" type="button" hidden>Download last raw exchange</button>
-              <div id="psa-raw-replies" class="parameter-explanations"></div>
-              <form id="psa-capture-form" class="psa-controls">
-                <div class="field">
-                  <label for="psa-capture-request">Captured request payload</label>
-                  <input id="psa-capture-request" type="text" maxlength="24" autocomplete="off" spellcheck="false" required>
-                </div>
-                <div class="field">
-                  <label for="psa-capture-response">Captured response payload</label>
-                  <textarea id="psa-capture-response" rows="2" maxlength="12288" spellcheck="false" required></textarea>
-                </div>
-                <button type="submit">Decode capture</button>
+                <div class="actions"><button id="psa-save-vehicle-profile" type="submit" disabled>Save as new vehicle</button></div>
               </form>
-              <p id="psa-capture-status" class="read-status" role="status"></p>
-              <div id="psa-capture-results" class="parameter-explanations"></div>
+              <p id="psa-vehicle-profile-status" class="read-status" role="status"></p>
             </details>
-            <details id="psa-definition-details">
-              <summary>Definitions</summary>
-              <p id="psa-definition-source" class="source-links"></p>
-              <dl id="psa-definition-info" hidden></dl>
-              <div id="psa-definition-list" class="parameter-explanations"></div>
+            <div class="field">
+              <label for="psa-vehicle-search">Find a vehicle</label>
+              <input id="psa-vehicle-search" type="search" autocomplete="off" placeholder="Make, model, or project code">
+              <p id="psa-vehicle-matches" class="read-status" role="status"></p>
+            </div>
+            <div class="psa-vehicle-fields">
+              <div class="field">
+                <label for="psa-vehicle">Vehicle</label>
+                <select id="psa-vehicle"></select>
+              </div>
+              <div class="field">
+                <label for="psa-variant">Variant</label>
+                <select id="psa-variant"></select>
+              </div>
+            </div>
+            <p id="psa-aliases" class="read-status"></p>
+            <div id="psa-vehicle-data" hidden>
+              <p id="psa-variant-context" class="read-status"></p>
+              <div class="psa-pinout" aria-labelledby="psa-pinout-title">
+                <h2 id="psa-pinout-title">Diagnostic connector</h2>
+                <p id="psa-pinout"></p>
+                <a id="psa-pinout-source" class="source-links" hidden>Pinout reference</a>
+              </div>
+            </div>
+            <p class="source-links"><a id="psa-upstream" href="https://github.com/prototux/PSA-RE">PSA-RE source</a> · <a href="./psa/NOTICE.txt">Attribution</a> · <a href="./psa/LICENSE.txt">License</a></p>
+          </section>
+          <section id="psa-workspace-scan" class="psa-workspace" role="tabpanel" aria-labelledby="psa-tab-scan" hidden>
+            <p id="psa-scan-unavailable" class="read-status" hidden>Live scans are unavailable for this variant.</p>
+            <div id="psa-scan-options" class="psa-controls">
+              <div class="actions">
+                <button id="psa-scan" class="primary" type="button" disabled>Scan ECUs</button>
+                <button id="psa-reuse-scan" type="button" hidden disabled>Reuse last scan</button>
+                <button id="psa-retry-unverified" type="button" hidden disabled>Retry unverified ECUs</button>
+                <button id="psa-stop-scan" type="button" hidden>Stop after current ECU</button>
+              </div>
+              <label class="checkbox-row"><input id="psa-include-faults" type="checkbox"> Read fault codes during full scans</label>
+            </div>
+            <progress id="psa-progress" aria-label="ECU scan progress" hidden></progress>
+            <p id="psa-status" class="read-status" role="status"></p>
+            <div id="psa-responding" class="psa-controls" hidden>
+              <h2>ECU scan results</h2>
+              <div id="psa-result-filters" class="actions" role="group" aria-label="Filter ECU scan results">
+                <button type="button" data-state="detected" aria-pressed="true">Detected</button>
+                <button type="button" data-state="rejected" aria-pressed="false">Rejected</button>
+                <button type="button" data-state="no-reply" aria-pressed="false">No reply</button>
+                <button type="button" data-state="invalid" aria-pressed="false" hidden>Invalid reply</button>
+              </div>
+              <p id="psa-filter-status" class="read-status" role="status"></p>
+              <ul id="psa-responders"></ul>
+            </div>
+            <div id="psa-scan-save-actions" class="actions" hidden>
+              <button id="psa-save-scan" type="button">Save scan</button>
+              <button id="psa-download-scan" type="button" hidden>Download scan</button>
+              <button id="psa-download-scan-report" type="button">Download HTML report</button>
+            </div>
+            <p id="psa-scan-save-status" class="read-status" role="status"></p>
+            <details id="psa-dtc-batch" class="psa-controls psa-disclosure" hidden>
+              <summary>Read fault codes from selected ECUs</summary>
+              <fieldset id="psa-dtc-batch-targets">
+                <legend>Verified modules</legend>
+                <div id="psa-dtc-batch-list" class="parameter-list"></div>
+              </fieldset>
+              <div class="actions">
+                <button id="psa-dtc-batch-read" class="primary" type="button" disabled>Read selected fault codes</button>
+              </div>
+              <p id="psa-dtc-batch-status" class="read-status" role="status"></p>
+              <dl id="psa-dtc-batch-values" hidden></dl>
+              <div class="actions" id="psa-dtc-batch-save-actions" hidden>
+                <button id="psa-dtc-batch-save" type="button">Save fault-code batch</button>
+                <button id="psa-dtc-batch-report" type="button">Download HTML report</button>
+              </div>
+              <p id="psa-dtc-batch-save-status" class="read-status" role="status"></p>
             </details>
-            <details id="psa-ecu-history">
-              <summary>History</summary>
-              <p id="psa-ecu-history-status" class="read-status"></p>
-              <div id="psa-ecu-history-list" class="parameter-explanations"></div>
+            <p id="psa-empty-catalog" class="read-status" hidden>PSA-RE has no ECU inventory for this variant.</p>
+            <details id="psa-ecu-catalog" class="psa-disclosure">
+              <summary>All expected ECUs and scan results</summary>
+              <dl id="psa-ecu-list"></dl>
             </details>
-          </div>
-          <details id="psa-ecu-catalog">
-            <summary>All expected ECUs and scan results</summary>
+          </section>
+          <section id="psa-workspace-ecu" class="psa-workspace" role="tabpanel" aria-labelledby="psa-tab-ecu" hidden>
             <div class="field" id="psa-ecu-selection">
               <label for="psa-ecu">Control unit</label>
               <select id="psa-ecu"></select>
             </div>
-            <dl id="psa-ecu-list"></dl>
-          </details>
+            <p id="psa-no-ecu" class="read-status">Choose an ECU to see its identification and read options.</p>
+            <h2 id="psa-ecu-title" tabindex="-1" hidden></h2>
+            <p id="psa-ecu-response" class="read-status"></p>
+            <div class="actions">
+              <button id="psa-retry" type="button" hidden disabled>Retry this ECU</button>
+              <button id="psa-retry-identification" type="button" hidden disabled>Retry identification</button>
+            </div>
+            <p id="psa-retry-status" class="read-status" role="status"></p>
+            <div class="field" id="psa-model-field" hidden>
+              <label for="psa-model">ECU model</label>
+              <select id="psa-model"></select>
+            </div>
+            <details id="psa-ecu-details" hidden>
+              <summary>Overview</summary>
+              <p id="psa-ecu-info"></p>
+              <dl id="psa-identification" hidden></dl>
+              <dl id="psa-references" hidden></dl>
+            </details>
+            <div id="psa-read" class="psa-controls" hidden>
+              <div class="actions">
+                <button id="psa-read-dtcs" class="primary" type="button" disabled>Read fault codes</button>
+                <button id="psa-identify" type="button" hidden disabled>Identify ECU</button>
+                <button id="psa-clear-dtcs" type="button" hidden disabled>Clear ECU DTCs</button>
+              </div>
+              <details id="psa-parameter-details">
+                <summary>Parameters</summary>
+                <fieldset id="psa-parameter-field">
+                  <div class="field">
+                    <label for="psa-parameter-search">Search by name or ID</label>
+                    <input id="psa-parameter-search" type="search" autocomplete="off">
+                  </div>
+                  <p id="psa-parameter-count" role="status"></p>
+                  <div id="psa-parameters" class="parameter-list"></div>
+                </fieldset>
+                <div class="parameter-read-bar">
+                  <span id="psa-selected-count" aria-live="polite">0 selected</span>
+                  <button id="psa-clear-selection" type="button" disabled>Clear selection</button>
+                  <button id="psa-read-parameter" class="primary" type="button" disabled>Read selected</button>
+                  <button id="psa-pin-parameters" type="button" disabled>Add to dashboard</button>
+                </div>
+              </details>
+              <details id="psa-config-details">
+                <summary>Configuration</summary>
+                <fieldset id="psa-config-field">
+                  <div class="field">
+                    <label for="psa-config-search">Search by name, field, or ID</label>
+                    <input id="psa-config-search" type="search" autocomplete="off">
+                  </div>
+                  <p id="psa-config-count" role="status"></p>
+                  <div id="psa-config-items" class="parameter-list"></div>
+                </fieldset>
+                <div class="parameter-read-bar">
+                  <span id="psa-config-selected" aria-live="polite">0 selected</span>
+                  <button id="psa-config-clear" type="button" disabled>Clear selection</button>
+                  <button id="psa-read-config" class="primary" type="button" disabled>Read configuration</button>
+                </div>
+              </details>
+                <div id="psa-clear-confirmation" class="psa-controls" hidden>
+                  <p id="psa-clear-target"></p>
+                  <p>This clears all fault codes in the selected ECU and may erase its freeze-frame data.</p>
+                  <div class="actions">
+                    <button id="psa-cancel-clear" type="button">Cancel</button>
+                    <button id="psa-confirm-clear" type="button">Clear this ECU’s codes</button>
+                  </div>
+                </div>
+                <p id="psa-read-status" class="read-status" role="status"></p>
+              <time id="psa-read-time" class="read-time" hidden></time>
+              <dl id="psa-values" hidden></dl>
+              <div id="psa-explanations" class="parameter-explanations" hidden></div>
+                <div class="actions" id="psa-save-actions" hidden>
+                  <button id="psa-save" type="button">Save ECU snapshot</button>
+                </div>
+                <p id="psa-save-status" class="read-status" role="status"></p>
+            </div>
+            <div id="psa-model-sections" class="psa-controls" hidden>
+              <details>
+                <summary>Raw data</summary>
+                <button id="psa-download-exchange" type="button" hidden>Download last raw exchange</button>
+                <div id="psa-raw-replies" class="parameter-explanations"></div>
+                <form id="psa-capture-form" class="psa-controls">
+                  <div class="field">
+                    <label for="psa-capture-request">Captured request payload</label>
+                    <input id="psa-capture-request" type="text" maxlength="24" autocomplete="off" spellcheck="false" required>
+                  </div>
+                  <div class="field">
+                    <label for="psa-capture-response">Captured response payload</label>
+                    <textarea id="psa-capture-response" rows="2" maxlength="12288" spellcheck="false" required></textarea>
+                  </div>
+                  <button type="submit">Decode capture</button>
+                </form>
+                <p id="psa-capture-status" class="read-status" role="status"></p>
+                <div id="psa-capture-results" class="parameter-explanations"></div>
+              </details>
+              <details id="psa-definition-details">
+                <summary>Definitions</summary>
+                <p id="psa-definition-source" class="source-links"></p>
+                <dl id="psa-definition-info" hidden></dl>
+                <div id="psa-definition-list" class="parameter-explanations"></div>
+              </details>
+              <details id="psa-ecu-history">
+                <summary>History</summary>
+                <p id="psa-ecu-history-status" class="read-status"></p>
+                <div id="psa-ecu-history-list" class="parameter-explanations"></div>
+              </details>
+            </div>
+          </section>
+          <section id="psa-workspace-dashboard" class="psa-workspace" role="tabpanel" aria-labelledby="psa-tab-dashboard" hidden>
+            <div id="psa-dashboard" class="psa-controls" hidden>
+              <div id="psa-dashboard-pins" class="parameter-list"></div>
+              <div class="actions">
+                <button id="psa-dashboard-read" type="button" disabled>Read dashboard</button>
+                <button id="psa-dashboard-live" type="button" disabled>Start live updates</button>
+                <button id="psa-dashboard-save" type="button" hidden>Save dashboard reading</button>
+              </div>
+              <p id="psa-dashboard-status" class="read-status" role="status"></p>
+              <dl id="psa-dashboard-values" hidden></dl>
+              <p id="psa-dashboard-save-status" class="read-status" role="status"></p>
+            </div>
+          </section>
         </div>
-        <p class="source-links"><a id="psa-upstream" href="https://github.com/prototux/PSA-RE">PSA-RE source</a> ·
-          <a href="./psa/NOTICE.txt">Attribution</a> · <a href="./psa/LICENSE.txt">License</a></p>
-      </div>
       </div>
     </details>
     <details class="panel reading-history" id="reading-history">
@@ -336,6 +401,10 @@
       <p id="history-status" class="read-status" role="status"></p>
       <div class="history-controls" id="history-controls" hidden>
         <div class="field">
+          <label for="history-vehicle">Filter by saved vehicle</label>
+          <select id="history-vehicle"><option value="">All vehicles</option></select>
+        </div>
+        <div class="field">
           <label for="history-mode">Filter by mode</label>
           <select id="history-mode"><option value="">All modes</option></select>
         </div>
@@ -373,6 +442,7 @@
         </figure>
         <div class="actions">
           <button id="history-download" type="button" hidden>Download raw exchange</button>
+          <button id="history-download-report" type="button" hidden>Download HTML report</button>
           <button id="history-copy" type="button" hidden>Copy raw reply</button>
           <button id="delete-reading" type="button">Delete reading</button>
         </div>

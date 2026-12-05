@@ -43,6 +43,8 @@ The supplied B78 Phase 2 / Vgate iCar Pro 2S trace retains 10 automatic responde
 - [x] Run **Check additional ECU routes** on the target B78 and review the returned references and session trace.
 - [x] Match all 26 DiagBox responders with the regular B78 Phase 2 scan. The alternate pump route added no detections, so remove the optional pass and its history and replay handling.
 - [x] Refine B78 Phase 2 variant identification for the BSI, voltage stabiliser, and both wipers. Tests cover matching values, unresolved variants, same-session KWP reads, and separate wiper selectors.
+- [x] Count responding modules separately from ECU groups, deduplicate repeated sessions, link each module to its model, and show variant follow-up outcomes separately from detection.
+- [x] Retry variant identification for a selected verified module with a documented variant check. Preserve the previous detection and keep other modules in the group intact.
 - [ ] Confirm the stabiliser and wiper follow-up requests with AutoDiagHub on the car.
 - [x] Remove the forced UDS session comparison option and retain the documented extended-session fallback. Synthetic scans cover default-session success and extended-session fallback.
 - [x] Verify extended addressing on the Vgate iCar Pro 2S and check the VCI reply selector on the target B78.
@@ -91,11 +93,20 @@ Validation for this change: all four synthetic test suites pass (`node --test`),
 - [x] Browse recorded OBD-II and PSA operations in their diagnostic tabs, including per-ECU scan outcomes.
 - [x] Open responding ECUs directly, stop scans after the current ECU, save or export complete and partial scans, and compare saved scans of the same profile.
 - [x] Remember completed PSA scan responder lists by vehicle and variant, verify a reused ECU before live reads, and offer a full rescan.
+- [x] Keep scans, dashboard presets, and reading filters separate for named vehicles that share a PSA catalog profile.
+- [x] Pin PSA parameters to a dashboard, read or refresh them live, and save a timestamped sample. Verify vehicle isolation, history filtering, live updates, and offline reopening in Chrome with a simulated adapter.
+- [x] Separate the PSA workspace into Vehicle, Scan, ECU, and Dashboard subtabs with tighter spacing. Verify keyboard navigation, sticky tabs, result-to-ECU navigation, and dashboard behavior at 320 px and desktop widths in Chrome.
+- [x] Verify remaining previously detected groups on demand in a stoppable batch. Keep verification results separate from the last full-scan responder list.
+- [x] Verify the batch skips an individually checked ECU, resumes after stopping, records its scope in the trace, and preserves full-list reuse with simulated BLE and serial adapters.
 - [x] Verify unsaved scan reuse after an offline Chrome reload, variant isolation, one-ECU verification, full rescans, and clearing the reusable list with simulated BLE and serial adapters.
 - [x] Show diagnostic connector guidance by vehicle or architecture and remove cross-pin comparisons.
 - [x] Bundle four C4 Picasso profiles and their matched diagnostic definitions from a pinned PSA-RE revision.
 - [x] Include all 155 variants from the pinned PSA-RE vehicle catalog and label live scan coverage in the offline picker.
 - [x] Implement ECU scanning for documented diagnostic routes, parameter reads, and active or confirmed UDS DTC reads.
+- [x] Read fault codes from selected verified modules and save the combined result. Synthetic tests cover mixed UDS and KWP replies, empty lists, individual errors, and a session restoration failure.
+- [x] Verify batch module selection, per-module outcomes, saving to History, and trace snapshots in Chrome with simulated BLE and serial adapters.
+- [x] Export standalone HTML reports from scan results, fault-code batches, and History, with expandable details and a print layout.
+- [x] Verify live and saved HTML downloads, opening the report offline, and printing expandable details in Chrome with simulated BLE.
 - [x] Add searchable ECU parameters, batch reads, readable UDS status flags, and locally saved ECU snapshots.
 - [x] Display ECU response routes, read documented identification fields, and explain parameter decoding in live and saved results.
 - [x] Keep parameter controls accessible while scrolling, mark old readings with timestamps, filter and retry ECU results, and browse saved readings by date or ECU.

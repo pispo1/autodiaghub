@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   clearSavedReadings, compareScans, deleteReading, hasReusablePsaScans, historyBackupFile, importHistoryBackup,
-  latestReusablePsaScan, listReadings, makePsaReading, makePsaScan, makeReading, rawExchangeFile, saveReading, saveReusablePsaScan,
-  scanBaselines, scanRows, scanSummary, traceSession, trendFor,
+  latestReusablePsaScan, listReadings, makePsaDtcBatch, makePsaReading, makePsaScan, makeReading, rawExchangeFile, saveReading, saveReusablePsaScan,
+  respondingModules, scanBaselines, scanRows, scanSummary, traceSession, trendFor,
 } from '../dist/history.mjs';
 import { createSessionTrace, readSessionTrace, saveSessionTrace, sessionTraceFile, sessionTraceKey } from '../dist/session-trace.mjs';
+import { activeVehicleProfileMetadata, addVehicleProfile, dashboardPreset, listVehicleProfiles, saveDashboardPreset,
+  vehicleProfileMetadata, vehicleSelectionKey } from '../dist/vehicle-profiles.mjs';
 
 function memoryStorage() {
   const entries = new Map();
@@ -17,6 +19,67 @@ function memoryStorage() {
     removeItem: (key) => entries.delete(key),
   };
 }
+
+test('named cars sharing a catalog profile keep scans, comparisons, and dashboard pins separate', () => {
+  const storage = memoryStorage();
+  const blue = addVehicleProfile(storage, 'Blue Picasso', 'B78', 'phase2');
+  const silver = addVehicleProfile(storage, 'Silver Picasso', 'B78', 'phase2');
+  storage.setItem(vehicleSelectionKey, JSON.stringify({ vehicle: 'B78', variant: 'phase2', profileId: blue.id }));
+  assert.deepEqual(activeVehicleProfileMetadata(storage), vehicleProfileMetadata(blue));
+  assert.deepEqual(listVehicleProfiles(storage), [blue, silver]);
+
+  const makeScan = (profile, time, id) => makePsaScan({ ...vehicleProfileMetadata(profile), vehicle: 'B78',
+    variantId: 'phase2', variant: 'Phase 2', adapter: 'Test adapter', firmware: '—', total: 1, outcome: 'complete', time,
+    ecus: [{ id, name: id, state: 'detected' }],
+  });
+  const blueScan = makeScan(blue, 10, 'ABS');
+  const silverScan = makeScan(silver, 20, 'BSI');
+  const unassignedScan = makeScan(undefined, 30, 'CMM');
+  for (const scan of [blueScan, silverScan, unassignedScan]) saveReusablePsaScan(storage, scan);
+  assert.deepEqual(latestReusablePsaScan(storage, 'B78', 'phase2', [], blue.id), { time: 10, ids: ['ABS'] });
+  assert.deepEqual(latestReusablePsaScan(storage, 'B78', 'phase2', [], silver.id), { time: 20, ids: ['BSI'] });
+  assert.deepEqual(latestReusablePsaScan(storage, 'B78', 'phase2'), { time: 30, ids: ['CMM'] });
+  const current = makeScan(blue, 40, 'ABS');
+  assert.deepEqual(scanBaselines([current, unassignedScan, silverScan, blueScan], current), [blueScan]);
+
+  const pins = [{ ecu: 'BECB', modelKey: 'example-model', parameter: 'C1' }];
+  saveDashboardPreset(storage, 'B78', 'phase2', blue.id, pins);
+  assert.deepEqual(dashboardPreset(storage, 'B78', 'phase2', blue.id), pins);
+  assert.deepEqual(dashboardPreset(storage, 'B78', 'phase2', silver.id), []);
+  clearSavedReadings(storage);
+  assert.equal(latestReusablePsaScan(storage, 'B78', 'phase2', [], blue.id), undefined);
+  assert.deepEqual(dashboardPreset(storage, 'B78', 'phase2', blue.id), pins);
+});
+
+test('preserves one fault-code batch and its raw exchanges in a history backup', () => {
+  const storage = memoryStorage();
+  const restored = memoryStorage();
+  const batch = makePsaDtcBatch({ vehicle: 'B78', variant: 'Phase 2', variantId: 'phase2', time: 100,
+    rows: [{ label: 'Module 1', value: 'No matching DTCs returned' }, { label: 'Module 2', value: 'Read failed' }],
+    exchanges: [{ request: '190209', response: '68D 03 59 02 FF' }],
+  });
+  saveReading(storage, batch);
+  assert.equal(importHistoryBackup(restored, historyBackupFile(storage).contents).imported, 1);
+  const [{ key, ...saved }] = listReadings(restored);
+  assert.deepEqual(saved, batch);
+  assert.ok(rawExchangeFile(saved).contents.includes('68D 03 59 02 FF'));
+});
+
+test('scan summaries count responding routes separately and deduplicate repeated sessions', () => {
+  const left = { requestId: '730', responseId: '710', extendedAddress: '71', state: 'detected', modelKeys: ['left'],
+    identity: { key: 'left', variant: 'V6' } };
+  const right = { ...left, extendedAddress: '72', modelKeys: ['right'], identity: { key: 'right' },
+    variantCheck: { request: '22D400', state: 'no-reply' } };
+  const wipers = { id: 'WIPERS', name: 'Wipers', state: 'detected', modelKeys: ['left', 'right'],
+    scenarios: [left, { ...left, session: '1003' }, right] };
+  assert.deepEqual(respondingModules(wipers).map(({ modelKey, identified, variant }) => [modelKey, identified, variant]),
+    [['left', true, 'V6'], ['right', true, undefined]]);
+  assert.equal(scanSummary({ total: 3, ecus: [wipers, { state: 'detected' }, { state: 'rejected' }] }),
+    '3 of 3 ECU groups checked · 3 modules detected in 2 groups · 1 rejected');
+  assert.deepEqual(scanRows({ ecus: [wipers] }).at(-1), {
+    label: 'WIPERS · Variant check $22D400 · L72', value: 'No matching reply',
+  });
+});
 
 function liveReading(time, value, identifier = '0C', protocol = 'CAN', label = 'Engine speed') {
   return makeReading({ modeId: '01', identifier }, { protocol, rows: [{ label, value }] }, time);
@@ -32,7 +95,7 @@ test('saves zero-response scans and compares fault lists only when both scans re
   const withNoFault = makePsaScan({ ...details, ecus: [{ ...ecu, faults: [] }] });
   const untested = makePsaScan({ ...details, outcome: 'stopped', ecus: [] });
   saveReading(storage, noReply);
-  assert.equal(scanSummary(listReadings(storage)[0]), '1 of 1 checked · 0 responded · 0 confirmed responders');
+  assert.equal(scanSummary(listReadings(storage)[0]), '1 of 1 ECU group checked · 0 modules detected in 0 groups');
   const exported = JSON.parse(rawExchangeFile(listReadings(storage)[0]).contents);
   assert.equal(exported.pinPair, '6/14');
   assert.equal(exported.exchanges[0].response, 'NO DATA\r');
@@ -102,6 +165,12 @@ test('remembers only responders from the newest completed scan of each vehicle p
   assert.deepEqual(latestReusablePsaScan(storage, 'B78', 'phase1'), { time: 50, ids: ['TEST'] });
   assert.equal(latestReusablePsaScan(storage, 'B58', 'phase2'), undefined);
   assert.deepEqual(listReadings(storage), []);
+  const verification = { ...makeScan('phase2', 70), scope: 'unverified', total: 1,
+    ecus: [{ id: 'TEST', name: 'Test ECU', state: 'no-reply' }] };
+  saveReusablePsaScan(storage, verification);
+  saveReading(storage, verification);
+  assert.deepEqual(latestReusablePsaScan(storage, 'B78', 'phase2'), { time: 30, ids: ['TEST'] });
+  assert.match(scanSummary(listReadings(storage)[0]), /^Verification · 1 of 1 ECU group checked/);
   saveReading(storage, makeScan('phase2', 60));
   assert.deepEqual(latestReusablePsaScan(storage, 'B78', 'phase2'), { time: 60, ids: ['TEST'] });
   clearSavedReadings(storage);
