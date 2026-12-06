@@ -24,6 +24,8 @@
 
 ### Added
 
+- Added a passive diagnostic reply monitor with reusable CAN ID filters.
+- Added CSV downloads for passive diagnostic captures.
 - Added **Read fault codes** in Scan and Dashboard to read all eligible scanned modules in one batch, with automatic verification of remembered responders.
 - Added **Read all parameters** and **Read all configuration** for the selected ECU, and expandable **Values** with field descriptions and decoded readings.
 - Added **Rename vehicle** and **Delete vehicle** under **My vehicles**. Deleting a profile keeps saved readings and scans in History.

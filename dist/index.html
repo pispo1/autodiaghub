@@ -12,7 +12,7 @@
   <header class="topbar">
     <h1 class="brand">
       <span class="brand-mark" aria-hidden="true">AD</span> AutoDiagHub
-      <small id="app-version" class="app-version">v68</small>
+      <small id="app-version" class="app-version">v70</small>
     </h1>
     <div class="cache-controls">
       <span id="offline" class="offline" role="status">Checking offline availability…</span>
@@ -64,6 +64,29 @@
           <input id="serial-baud" type="number" min="1" step="1" inputmode="numeric" value="38400" aria-describedby="serial-baud-help">
           <p id="serial-baud-help">Use the baud rate documented for your adapter.</p>
         </div>
+      </details>
+      <details id="can-monitor-panel">
+        <summary>Passive diagnostic monitor</summary>
+        <form id="can-monitor-form" class="psa-controls">
+          <div class="field">
+            <label for="can-monitor-ids">CAN reply IDs (hex)</label>
+            <input id="can-monitor-ids" placeholder="072, 0A8" maxlength="111" autocomplete="off" spellcheck="false" aria-describedby="can-monitor-help" required>
+            <p id="can-monitor-help">List CAN IDs. The monitor shows single-frame diagnostic replies on the connected 11-bit, 500 kbit/s bus.</p>
+          </div>
+          <div class="field">
+            <label for="can-monitor-presets">Saved filters</label>
+            <select id="can-monitor-presets"><option value="">Choose a saved filter</option></select>
+          </div>
+          <div class="actions">
+            <button id="can-monitor-save" type="button">Save filter</button>
+            <button id="can-monitor-delete" type="button" disabled>Delete saved filter</button>
+            <button id="can-monitor-start" class="primary" type="submit" disabled>Start monitoring</button>
+            <button id="can-monitor-stop" type="button" disabled>Stop</button>
+            <button id="can-monitor-download" type="button" disabled>Download capture</button>
+          </div>
+        </form>
+        <p id="can-monitor-status" class="read-status" role="status"></p>
+        <pre id="can-monitor-output" class="raw-exchange recorded-exchange" aria-label="Captured diagnostic replies" tabindex="0" hidden></pre>
       </details>
       <details id="adapter-command-panel">
         <summary>Raw diagnostic commands</summary>

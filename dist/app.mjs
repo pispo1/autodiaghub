@@ -1,5 +1,6 @@
 import { chooseAdapter, openAdapter } from './ble.mjs';
 import { openSerialAdapter } from './serial.mjs';
+import { monitorCaptureFile, monitorDiagnosticReplies, monitorIds } from './can-monitor.mjs';
 import { readAdapterHealth, readVehicleHealth } from './obd.mjs';
 import { identifierName, modes, readGeneralOBD } from './modes.mjs';
 import { clearSavedReadings, compareScans, deleteReading, hasReusablePsaScans, historyBackupFile, importHistoryBackup, listReadings, makeReading, rawExchangeFile, saveReading,
@@ -37,6 +38,15 @@ const commandInput = element('adapter-command-input');
 const commandRun = element('adapter-command-run');
 const commandAllowStateChanges = element('adapter-command-allow-state-changes');
 const commandOutput = element('adapter-command-output');
+const monitorInput = element('can-monitor-ids');
+const monitorPresets = element('can-monitor-presets');
+const monitorStart = element('can-monitor-start');
+const monitorStop = element('can-monitor-stop');
+const monitorDownload = element('can-monitor-download');
+const monitorOutput = element('can-monitor-output');
+const monitorStorageKey = 'autodiaghub:can-monitor-filters:v1';
+const monitorDisplayLimit = 200;
+const monitorCaptureLimit = 10000;
 const historyMode = element('history-mode');
 const historyEcu = element('history-ecu');
 const historyVehicle = element('history-vehicle');
@@ -65,6 +75,9 @@ for (let slot = 0; slot < 8; slot++) {
 const canConnectBle = Boolean(globalThis.isSecureContext && navigator.bluetooth?.requestDevice);
 const canConnectSerial = Boolean(globalThis.isSecureContext && navigator.serial?.requestPort);
 let session;
+let monitorAdapter;
+let stopMonitor;
+let monitorCapture = [];
 let busy = false;
 let closing = false;
 let pendingReading;
@@ -137,6 +150,10 @@ function renderControls() {
   disconnect.hidden = !session;
   element('vehicle-status').hidden = !session;
   health.disabled = busy || !session;
+  monitorStart.disabled = busy || !session;
+  monitorStop.disabled = !stopMonitor;
+  element('can-monitor-save').disabled = busy;
+  element('can-monitor-delete').disabled = busy || !monitorPresets.value;
   commandRun.disabled = busy || !session;
   commandAllowStateChanges.disabled = commandRun.disabled;
   commandInput.disabled = busy;
@@ -209,6 +226,7 @@ function showDisconnected(endedSession, error) {
   latestSessionTrace.endedAt = new Date().toISOString();
   latestSessionTrace.endReason = error?.message || 'Disconnected by user';
   session = undefined;
+  monitorAdapter = undefined;
   commandAllowStateChanges.checked = false;
   closing = true;
   endedSession.close().finally(() => {
@@ -340,6 +358,7 @@ async function connectAdapter(transport) {
       throw new Error('Adapter disconnected during setup.');
     }
     traced = traceSession(adapter, { timestamped: true });
+    monitorAdapter = adapter;
     latestSessionTrace = createSessionTrace(adapter.name, traced.exchanges);
     latestSessionTrace.transport = transport;
     if (serial) latestSessionTrace.baudRate = baudRate;
@@ -370,6 +389,118 @@ disconnect.addEventListener('click', () => {
 });
 
 health.addEventListener('click', () => checkHealth(true));
+
+function savedMonitorFilters() {
+  const filters = JSON.parse(localStorage.getItem(monitorStorageKey)) ?? [];
+  return Array.isArray(filters) ? filters.filter(filter => typeof filter === 'string') : [];
+}
+
+function renderMonitorFilters(selected = '') {
+  monitorPresets.replaceChildren(new Option('Choose a saved filter', ''),
+    ...savedMonitorFilters().map(filter => new Option(filter, filter)));
+  monitorPresets.value = selected;
+  if (!monitorPresets.value) monitorPresets.selectedIndex = 0;
+  element('can-monitor-delete').disabled = !monitorPresets.value;
+}
+
+try {
+  renderMonitorFilters();
+} catch {
+  // Monitoring also works when filter storage is unavailable.
+}
+monitorPresets.addEventListener('change', () => {
+  if (monitorPresets.value) monitorInput.value = monitorPresets.value;
+  element('can-monitor-delete').disabled = !monitorPresets.value;
+});
+element('can-monitor-save').addEventListener('click', () => {
+  try {
+    const filter = monitorIds(monitorInput.value).join(', ');
+    const filters = [...new Set([...savedMonitorFilters(), filter])];
+    localStorage.setItem(monitorStorageKey, JSON.stringify(filters));
+    renderMonitorFilters(filter);
+    monitorInput.value = filter;
+    status('can-monitor-status', 'Filter saved.');
+  } catch (error) {
+    status('can-monitor-status', error.message, 'error');
+  }
+});
+element('can-monitor-delete').addEventListener('click', () => {
+  try {
+    localStorage.setItem(monitorStorageKey, JSON.stringify(savedMonitorFilters().filter(filter => filter !== monitorPresets.value)));
+    renderMonitorFilters();
+    status('can-monitor-status', 'Saved filter deleted.');
+  } catch (error) {
+    status('can-monitor-status', error.message, 'error');
+  }
+});
+
+element('can-monitor-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (monitorStart.disabled) return;
+  let ids;
+  try {
+    ids = monitorIds(monitorInput.value).join(', ');
+  } catch (error) {
+    status('can-monitor-status', error.message, 'error');
+    return;
+  }
+  const adapter = monitorAdapter;
+  const replies = [];
+  monitorCapture = replies;
+  let paint;
+  const render = () => {
+    paint = undefined;
+    monitorOutput.textContent = replies.slice(-monitorDisplayLimit).map(({ timestamp, id, data }) =>
+      timestamp.slice(11) + '  ' + id + '  ' + data).join('\n');
+    monitorOutput.hidden = monitorDownload.disabled = !replies.length;
+  };
+  const stopAtLimit = () => {
+    if (replies.length !== monitorCaptureLimit || !stopMonitor) return;
+    monitorStop.disabled = true;
+    status('can-monitor-status', 'Capture limit reached. Stopping monitor…');
+    stopMonitor();
+  };
+  runOperation('can-monitor-status', 'Starting passive monitor…', async active => {
+    monitorInput.disabled = monitorPresets.disabled = true;
+    render();
+    try {
+      await monitorDiagnosticReplies(active, adapter, ids, {
+        onStart(stop) {
+          stopMonitor = stop;
+          monitorStop.disabled = false;
+          status('can-monitor-status', 'Listening for diagnostic replies…');
+          stopAtLimit();
+        },
+        onFrame({ id, data }) {
+          if (replies.length === monitorCaptureLimit) return;
+          replies.push({ timestamp: new Date().toISOString(), id, data });
+          paint ??= requestAnimationFrame(render);
+          stopAtLimit();
+        },
+      });
+      status('can-monitor-status', (replies.length === monitorCaptureLimit ? 'Capture limit reached' : 'Monitor ended') +
+        ' · ' + replies.length + ' diagnostic replies captured' +
+        (replies.length > monitorDisplayLimit ? ' · Showing the last ' + monitorDisplayLimit : ''));
+    } catch (error) {
+      status('can-monitor-status', error.message, 'error');
+      throw error;
+    } finally {
+      if (paint !== undefined) cancelAnimationFrame(paint);
+      render();
+      stopMonitor = undefined;
+      monitorStop.disabled = true;
+      monitorInput.disabled = monitorPresets.disabled = false;
+    }
+  });
+});
+monitorStop.addEventListener('click', () => {
+  if (!stopMonitor) return;
+  monitorStop.disabled = true;
+  status('can-monitor-status', 'Stopping monitor…');
+  stopMonitor();
+});
+monitorDownload.addEventListener('click', () => downloadFile(monitorCaptureFile(monitorCapture)));
+
 modePicker.addEventListener('change', showMode);
 for (const field of [frame, sensor]) {
   field.addEventListener('input', () => {
@@ -1121,6 +1252,7 @@ window.addEventListener('storage', ({ key }) => {
   loadHistory();
 });
 window.addEventListener('pagehide', () => {
+  stopMonitor?.();
   if (session) persistSessionTrace();
 });
 element('delete-reading').addEventListener('click', () => {

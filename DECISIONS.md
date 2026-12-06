@@ -70,6 +70,8 @@ Direct B78 PSA scans to CAN-DIAG on pins 3/8. The supplied B78 Phase 2 scan used
 
 ## D-008. Add Web Serial for desktop adapters
 
+Use the shared BLE and serial session to reserve the adapter during passive monitoring. Require silent mode and explicit CAN reply IDs, then show complete single-frame replies for supported diagnostic reads. Save filter sets locally and keep captured replies in memory. Restore normal diagnostic settings before releasing the connection.
+
 Show **Connect via serial** when the browser exposes Web Serial. This supports paired Bluetooth Classic SPP adapters and USB serial ELM327 adapters through the browser’s port picker. Both transports use the same command framing and diagnostic operations, and the trace records the transport and serial baud rate. [Chrome Bluetooth Classic support](https://developer.chrome.com/blog/serial-over-bluetooth/)
 
 ## D-009. Open documented PSA KWP sessions before reading

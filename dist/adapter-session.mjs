@@ -4,6 +4,7 @@ export class AdapterSession {
   #isConnected;
   #onDisconnect;
   #pending;
+  #monitor;
   #closing;
 
   constructor({ name, write, close, isConnected = () => true, onDisconnect }) {
@@ -20,7 +21,7 @@ export class AdapterSession {
 
   command(command, timeout = 3500) {
     if (this.closed || !this.#isConnected()) return Promise.reject(new Error('Adapter disconnected.'));
-    if (this.#pending) return Promise.reject(new Error('Adapter is busy.'));
+    if (this.#pending || this.#monitor) return Promise.reject(new Error('Adapter is busy.'));
     return new Promise((resolve, reject) => {
       const request = { buffer: '', resolve, reject, written: false, response: undefined };
       this.#pending = request;
@@ -39,7 +40,60 @@ export class AdapterSession {
     });
   }
 
+  monitor(onLine) {
+    if (this.closed || !this.#isConnected()) throw new Error('Adapter disconnected.');
+    if (this.#pending || this.#monitor) throw new Error('Adapter is busy.');
+    const stream = { onLine, buffer: '' };
+    const done = new Promise((resolve, reject) => Object.assign(stream, { resolve, reject }));
+    this.#monitor = stream;
+    const send = async (text) => {
+      try {
+        await this.#write(new TextEncoder().encode(text));
+      } catch {
+        if (this.#monitor === stream) this.close(new Error('Could not write to the adapter. Reconnect and try again.'));
+      }
+    };
+    const start = send('ATMA\r');
+    let writing = start;
+    return {
+      done: done.then(() => writing),
+      stop: async () => {
+        if (this.#monitor !== stream || stream.stopping) return;
+        stream.stopping = true;
+        stream.timer = setTimeout(() => this.close(new Error('The adapter did not exit monitoring. Reconnect and try again.')), 3500);
+        await start;
+        if (this.#monitor === stream) {
+          writing = send(' ');
+          await writing;
+        }
+      },
+    };
+  }
+
+  #receiveMonitor(stream, text) {
+    stream.buffer += text;
+    const prompt = stream.buffer.indexOf('>');
+    const parts = (prompt < 0 ? stream.buffer : stream.buffer.slice(0, prompt)).split(/[\r\n]/);
+    stream.buffer = prompt < 0 ? parts.pop() : '';
+    if (stream.buffer.length > 128) {
+      this.close(new Error('The adapter sent invalid monitor output. Reconnect and try again.'));
+      return;
+    }
+    for (const line of parts) {
+      if (line.trim()) stream.onLine(line.trim());
+    }
+    if (prompt >= 0) {
+      clearTimeout(stream.timer);
+      this.#monitor = undefined;
+      stream.resolve();
+    }
+  }
+
   receive(bytes) {
+    if (this.#monitor) {
+      this.#receiveMonitor(this.#monitor, new TextDecoder().decode(bytes));
+      return;
+    }
     const request = this.#pending;
     if (!request || request.response !== undefined) return;
     request.buffer += new TextDecoder().decode(bytes);
@@ -66,6 +120,12 @@ export class AdapterSession {
     });
     const pending = this.#pending;
     this.#pending = undefined;
+    const monitor = this.#monitor;
+    this.#monitor = undefined;
+    if (monitor) {
+      clearTimeout(monitor.timer);
+      monitor.reject(error || new Error('Adapter disconnected.'));
+    }
     if (pending) {
       clearTimeout(pending.timer);
       const failure = error || new Error('Adapter disconnected.');

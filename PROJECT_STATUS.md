@@ -78,6 +78,9 @@ Validation for this change: all four synthetic test suites pass (`node --test`),
 - [x] Display the reported firmware number, supply voltage, protocol code, and actual PID `$00` response in the health check.
 - [ ] Run a read on the parked C4 Picasso, repeat it offline, and document the setup and testing results in the [README](README.md).
 - [x] Add desktop Web Serial and exercise serial diagnostics and cleanup with simulated streams.
+- [x] Verify passive diagnostic monitoring with simulated BLE and serial streams, including CAN ID filters, persisted presets, fragmented replies, and normal reads after stopping.
+- [x] Verify CSV downloads from a live and stopped passive capture, including replies beyond the visible list and the 10,000-reply stop limit, with simulated BLE and serial streams.
+- [ ] Verify passive monitoring and stop behavior on the iCar Pro 2S through beacio.
 - [ ] Verify connection, unplugging, and reopening with physical Bluetooth Classic and USB serial ELM327 adapters in desktop Chrome.
 
 ## General OBD-II and PSA diagnostics

@@ -1,7 +1,7 @@
-const cacheName = 'autodiaghub-shell-v68';
+const cacheName = 'autodiaghub-shell-v70';
 const assetPaths = [
   'index.html', 'style.css', 'app.mjs', 'ble.mjs', 'obd.mjs', 'modes.mjs', 'history.mjs', 'session-trace.mjs',
-  'adapter-session.mjs', 'serial.mjs', 'session-replay.mjs', 'vehicle-profiles.mjs',
+  'adapter-session.mjs', 'serial.mjs', 'session-replay.mjs', 'vehicle-profiles.mjs', 'can-monitor.mjs',
   'psa.mjs', 'psa-decode.mjs', 'psa-view.mjs', 'psa-report.mjs', 'psa/catalog.json', 'psa/NOTICE.txt', 'psa/LICENSE.txt',
 ];
 const scope = new URL(self.registration.scope);
