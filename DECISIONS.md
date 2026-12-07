@@ -70,7 +70,7 @@ Direct B78 PSA scans to CAN-DIAG on pins 3/8. The supplied B78 Phase 2 scan used
 
 ## D-008. Add Web Serial for desktop adapters
 
-Use the shared BLE and serial session to reserve the adapter during passive monitoring. Require silent mode and explicit CAN reply IDs, then show complete single-frame replies for supported diagnostic reads. Save filter sets locally and keep captured replies in memory. Restore normal diagnostic settings before releasing the connection.
+Use the shared BLE and serial session to reserve the adapter during passive monitoring. Require silent mode on the connected 11-bit, 500 kbit/s bus. Default to Selected CAN IDs, which captures complete frames from the chosen IDs, including diagnostic traffic. All CAN frames uses a zero acceptance mask. The adapter's shared hardware mask can include extra IDs, so Selected CAN IDs also checks for exact matches in the app. Use compact raw output to reduce transport load. Busy buses can still overflow the adapter buffer. Keep captures in memory and restore normal diagnostic settings before releasing the connection. Reuse the saved ID lists from both former filtered modes in Selected CAN IDs. [ELM327 datasheet](https://www.elmelectronics.com/wp-content/uploads/2017/01/ELM327DS.pdf#page=76)
 
 Show **Connect via serial** when the browser exposes Web Serial. This supports paired Bluetooth Classic SPP adapters and USB serial ELM327 adapters through the browser’s port picker. Both transports use the same command framing and diagnostic operations, and the trace records the transport and serial baud rate. [Chrome Bluetooth Classic support](https://developer.chrome.com/blog/serial-over-bluetooth/)
 

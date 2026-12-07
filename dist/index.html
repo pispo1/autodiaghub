@@ -12,7 +12,7 @@
   <header class="topbar">
     <h1 class="brand">
       <span class="brand-mark" aria-hidden="true">AD</span> AutoDiagHub
-      <small id="app-version" class="app-version">v70</small>
+      <small id="app-version" class="app-version">v73</small>
     </h1>
     <div class="cache-controls">
       <span id="offline" class="offline" role="status">Checking offline availability…</span>
@@ -66,14 +66,22 @@
         </div>
       </details>
       <details id="can-monitor-panel">
-        <summary>Passive diagnostic monitor</summary>
+        <summary>Passive CAN monitor</summary>
         <form id="can-monitor-form" class="psa-controls">
           <div class="field">
-            <label for="can-monitor-ids">CAN reply IDs (hex)</label>
-            <input id="can-monitor-ids" placeholder="072, 0A8" maxlength="111" autocomplete="off" spellcheck="false" aria-describedby="can-monitor-help" required>
-            <p id="can-monitor-help">List CAN IDs. The monitor shows single-frame diagnostic replies on the connected 11-bit, 500 kbit/s bus.</p>
+            <label for="can-monitor-mode">Capture mode</label>
+            <select id="can-monitor-mode" aria-describedby="can-monitor-help">
+              <option value="selected">Selected CAN IDs</option>
+              <option value="all">All CAN frames</option>
+            </select>
+            <p id="can-monitor-help">Listens on the connected 11-bit, 500 kbit/s bus.</p>
+            <p id="can-monitor-all-help" hidden>Busy buses can fill the adapter buffer and end the capture early.</p>
           </div>
-          <div class="field">
+          <div class="field" id="can-monitor-filter">
+            <label for="can-monitor-ids">CAN IDs (hex)</label>
+            <input id="can-monitor-ids" placeholder="072, 0A8" maxlength="111" autocomplete="off" spellcheck="false" required>
+          </div>
+          <div class="field" id="can-monitor-presets-field">
             <label for="can-monitor-presets">Saved filters</label>
             <select id="can-monitor-presets"><option value="">Choose a saved filter</option></select>
           </div>
@@ -86,7 +94,7 @@
           </div>
         </form>
         <p id="can-monitor-status" class="read-status" role="status"></p>
-        <pre id="can-monitor-output" class="raw-exchange recorded-exchange" aria-label="Captured diagnostic replies" tabindex="0" hidden></pre>
+        <pre id="can-monitor-output" class="raw-exchange recorded-exchange" aria-label="Captured CAN traffic" tabindex="0" hidden></pre>
       </details>
       <details id="adapter-command-panel">
         <summary>Raw diagnostic commands</summary>

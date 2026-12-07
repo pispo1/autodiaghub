@@ -18,14 +18,15 @@
 
 ### Removed
 
+- Removed the separate **Diagnostic replies** capture mode. **Selected CAN IDs** includes diagnostic traffic and retains saved filters from both formerly filtered modes.
 - Removed **Compare UDS sessions** and its saved scan and trace summary support. Regular scans still try the documented extended session when default-session identification fails.
 - Removed the optional **Check additional ECU routes** pass and its history and replay handling after the regular scan reached all 26 DiagBox responders on the tested B78 Phase 2.
 - Removed the parking assistance preset from **Raw diagnostic commands**.
 
 ### Added
 
-- Added a passive diagnostic reply monitor with reusable CAN ID filters.
-- Added CSV downloads for passive diagnostic captures.
+- Added **Selected CAN IDs** for raw frame capture and CSV export from specific CAN IDs, with reusable filters.
+- Added **All CAN frames** to the passive monitor for unfiltered 11-bit, 500 kbit/s capture and CSV export.
 - Added **Read fault codes** in Scan and Dashboard to read all eligible scanned modules in one batch, with automatic verification of remembered responders.
 - Added **Read all parameters** and **Read all configuration** for the selected ECU, and expandable **Values** with field descriptions and decoded readings.
 - Added **Rename vehicle** and **Delete vehicle** under **My vehicles**. Deleting a profile keeps saved readings and scans in History.

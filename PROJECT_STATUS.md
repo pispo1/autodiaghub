@@ -80,6 +80,7 @@ Validation for this change: all four synthetic test suites pass (`node --test`),
 - [x] Add desktop Web Serial and exercise serial diagnostics and cleanup with simulated streams.
 - [x] Verify passive diagnostic monitoring with simulated BLE and serial streams, including CAN ID filters, persisted presets, fragmented replies, and normal reads after stopping.
 - [x] Verify CSV downloads from a live and stopped passive capture, including replies beyond the visible list and the 10,000-reply stop limit, with simulated BLE and serial streams.
+- [x] Verify Selected CAN IDs and All CAN frames in Chrome with simulated BLE and Web Serial adapters. Checked exact ID filtering, reuse of filters from both former filtered modes, persistent filter deletion, fragmented frames, live and stopped CSV, the 200-entry display, the 10,000-entry stop, and normal OBD-II reads afterward. A synthetic stream also verified partial raw capture and settings restoration after `BUFFER FULL`.
 - [ ] Verify passive monitoring and stop behavior on the iCar Pro 2S through beacio.
 - [ ] Verify connection, unplugging, and reopening with physical Bluetooth Classic and USB serial ELM327 adapters in desktop Chrome.
 
