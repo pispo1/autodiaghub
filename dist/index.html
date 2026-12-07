@@ -12,7 +12,7 @@
   <header class="topbar">
     <h1 class="brand">
       <span class="brand-mark" aria-hidden="true">AD</span> AutoDiagHub
-      <small id="app-version" class="app-version">v74</small>
+      <small id="app-version" class="app-version">v76</small>
     </h1>
     <div class="cache-controls">
       <span id="offline" class="offline" role="status">Checking offline availability…</span>
@@ -55,7 +55,27 @@
           <div><dt>Active OBD protocol</dt><dd id="protocol">—</dd></div>
           <div><dt>OBD-II PID $00 reply</dt><dd id="vehicle-reply">—</dd></div>
         </dl>
-        <button id="health" type="button" disabled>Check generic OBD-II</button>
+        <div class="actions">
+          <button id="health" type="button" disabled>Check generic OBD-II</button>
+          <button id="adapter-capability-check" type="button" disabled>Test adapter capabilities</button>
+          <button id="adapter-multiframe-check" type="button" disabled>Verify multi-frame reply</button>
+        </div>
+        <p id="adapter-capability-status" class="read-status" role="status"></p>
+        <dl id="adapter-capability-values" hidden></dl>
+        <p id="adapter-multiframe-status" class="read-status" role="status"></p>
+        <details id="adapter-general-diagnostics">
+          <summary>General adapter diagnostics</summary>
+          <button id="adapter-general-read" type="button" disabled>Read adapter details</button>
+          <p id="adapter-general-status" class="read-status" role="status"></p>
+          <dl id="adapter-general-values" hidden></dl>
+          <div class="field">
+            <label for="adapter-test-protocol">OBD-II protocol</label>
+            <select id="adapter-test-protocol"></select>
+          </div>
+          <button id="adapter-test-protocol-run" type="button" disabled>Test selected protocol</button>
+          <p id="adapter-test-protocol-status" class="read-status" role="status"></p>
+          <dl id="adapter-test-protocol-values" hidden></dl>
+        </details>
         <label for="service">BLE service UUID</label>
         <input id="service" type="text" placeholder="Automatic when blank" autocapitalize="off" autocomplete="off" spellcheck="false" aria-describedby="uuid-help">
         <p id="uuid-help">Enter your adapter’s documented service UUID if automatic detection fails.</p>

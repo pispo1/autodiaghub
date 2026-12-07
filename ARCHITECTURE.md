@@ -21,6 +21,10 @@ flowchart LR
 
 ## ELM327 Health
 
+Capability checks test temporary adapter settings and record whether each command was accepted. The separate multi-frame check uses the standard OBD-II calibration ID request and verifies a complete segmented CAN reply with the expected service and identifier. Both checks use the serialized session and restore the app's normal adapter settings.
+
+General adapter diagnostics query adapter identity, ignition input, CAN counters, and programmable-parameter values without changing settings. The manual protocol check uses temporary protocol selection with adapter memory disabled, verifies a PID `$00` reply against the reported active protocol, and restores automatic selection afterward.
+
 Read adapter identification and supply voltage on connection. Extract the reported version from the identification reply and display the reply separately. **Check adapter and vehicle** sends a read-only PID `$00` request and displays the actual reply and active protocol code after successful communication. Missing values are labeled individually. [ELM327 datasheet](https://www.mouser.com/datasheet/2/813/ELM327DS-2489024.pdf)
 
 **Raw diagnostic commands** in the Adapter tab uses the same serialized connection, independently of vehicle and ECU selection. Each batch validates a single CAN route, adapter settings, and supported commands before sending anything. UDS resets, routine control, and clear-all require one-run opt-in. Clear-all uses the manually specified physical route and requires a valid fault read before transmission. It attempts a follow-up read even if the acknowledgement is missing and reports uncertainty. An acknowledged reset ends the tracked session. The runner attempts to restore any other opened ECU session, restores the generic adapter settings, and records the run in the session trace.

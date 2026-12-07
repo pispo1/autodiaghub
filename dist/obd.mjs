@@ -34,7 +34,7 @@ function hexBytes(line) {
   return hex.match(/../g).map((byte) => Number.parseInt(byte, 16));
 }
 
-function canPayloads(lines) {
+function canPayloads(lines, onSegmented) {
   const payloads = [];
   let block;
   const finishBlock = () => {
@@ -43,6 +43,7 @@ function canPayloads(lines) {
       throw new Error('The adapter returned an incomplete CAN reply.');
     }
     payloads.push(block.bytes);
+    if (block.length > 7 && block.next > 1) onSegmented?.(block.bytes);
     block = undefined;
   };
 
@@ -157,6 +158,130 @@ export async function prepareOBD(session) {
   }
 }
 
+const capabilityCommands = [
+  ['11-bit CAN at 500 kbit/s', 'ATTP6'],
+  ['Variable CAN frame length', 'ATV1'],
+  ['CAN transmit header', 'ATSH7E0'],
+  ['CAN reply filter', 'ATCRA7E8'],
+  ['CAN automatic flow control', 'ATCFC1'],
+  ['Flow-control header', 'ATFCSH7E0'],
+  ['Flow-control data', 'ATFCSD300000'],
+  ['Custom flow-control mode', 'ATFCSM1'],
+  ['CAN extended addressing', 'ATCEA01'],
+  ['Long messages', 'ATAL'],
+];
+
+async function withAdapterDefaults(session, operation) {
+  try {
+    await prepareOBD(session);
+    return await operation();
+  } finally {
+    if (!session.closed) {
+      try {
+        await prepareOBD(session);
+      } catch {
+        const error = new Error('Could not restore the adapter settings. Reconnect and try again.');
+        session.close?.(error);
+        throw error;
+      }
+    }
+  }
+}
+
+export async function testAdapterCapabilities(session, onResult) {
+  return withAdapterDefaults(session, async () => {
+    let canReady = false;
+    for (const [label, command] of capabilityCommands) {
+      if (command !== 'ATTP6' && !canReady) {
+        onResult({ label, command, outcome: 'Inconclusive', reply: 'CAN protocol setup was not accepted.' });
+        continue;
+      }
+      let raw;
+      try {
+        raw = await session.command(command);
+      } catch (error) {
+        onResult({ label, command, outcome: 'Inconclusive', reply: error.message });
+        throw error;
+      }
+      const lines = replyLines(raw, command);
+      const outcome = lines.length === 1 && lines[0] === 'OK' ? 'Accepted' :
+        lines.includes('?') ? 'Rejected' : 'Inconclusive';
+      if (command === 'ATTP6') canReady = outcome === 'Accepted';
+      onResult({ label, command, outcome, reply: lines.join(' / ') || 'No reply text' });
+    }
+  });
+}
+
+export async function verifyAdapterMultiframe(session) {
+  return withAdapterDefaults(session, async () => {
+    const command = '0904';
+    const lines = vehicleReplyLines(await session.command(command, 20000), command);
+    const { number } = await readProtocol(session);
+    if (!/^[6-9]$/.test(number)) {
+      throw new Error('The active vehicle protocol is not CAN.');
+    }
+    const lengths = [];
+    canPayloads(lines, bytes => {
+      if (bytes[0] === 0x49 && bytes[1] === 0x04) lengths.push(bytes.length);
+    });
+    if (!lengths.length) throw new Error('No complete numbered multi-frame calibration ID reply.');
+    return lengths;
+  });
+}
+
+export const obdProtocols = [
+  ['1', 'SAE J1850 PWM (41.6 kbit/s)'],
+  ['2', 'SAE J1850 VPW (10.4 kbit/s)'],
+  ['3', 'ISO 9141-2 (5-baud init)'],
+  ['4', 'ISO 14230-4 KWP2000 (5-baud init)'],
+  ['5', 'ISO 14230-4 KWP2000 (fast init)'],
+  ['6', 'ISO 15765-4 CAN (11-bit, 500 kbit/s)'],
+  ['7', 'ISO 15765-4 CAN (29-bit, 500 kbit/s)'],
+  ['8', 'ISO 15765-4 CAN (11-bit, 250 kbit/s)'],
+  ['9', 'ISO 15765-4 CAN (29-bit, 250 kbit/s)'],
+];
+
+export async function readGeneralAdapterDetails(session, onResult) {
+  for (const [label, command] of [
+    ['Device description', 'AT@1'],
+    ['Device identifier', 'AT@2'],
+    ['Ignition-sense input', 'ATIGN'],
+    ['CAN bus status', 'ATCS'],
+    ['Programmable-parameter summary', 'ATPPS'],
+  ]) {
+    const lines = replyLines(await session.command(command), command);
+    const raw = lines.join('\n');
+    let value = raw;
+    if (!raw || lines.some(line => adapterErrors.test(line) || line === 'OK')) {
+      value = raw ? 'Unavailable · ' + raw : 'No reply text';
+    } else if (command === 'ATCS') {
+      const counts = /^T:\s*(OFF|[0-9A-F]{2})\s+R:\s*([0-9A-F]{2})(?:\s+F:\s*(0|<250|250|500))?$/.exec(raw);
+      if (counts) {
+        const [, tx, rx, signal] = counts;
+        const transmit = tx === 'OFF' ? 'Transmit off' : 'Transmit errors ' + Number.parseInt(tx, 16);
+        const frequency = signal === '0' ? 'No CAN signal measured' : signal ? 'CAN signal ' + signal + ' kHz' : '';
+        value = [transmit, 'Receive errors ' + Number.parseInt(rx, 16), frequency, raw].filter(Boolean).join(' · ');
+      }
+    }
+    onResult({ label: label + ' · ' + command, value });
+  }
+}
+
+export async function testVehicleProtocol(session, selectedProtocol) {
+  if (!obdProtocols.some(([number]) => number === selectedProtocol)) throw new Error('Choose a standard OBD-II protocol.');
+  return withAdapterDefaults(session, async () => {
+    const command = 'ATTP' + selectedProtocol;
+    if (!replyLines(await session.command(command), command).includes('OK')) {
+      throw new Error('The adapter did not accept ' + command + '.');
+    }
+    const report = await readVehiclePid00(session);
+    if (report.protocol.number !== selectedProtocol) {
+      throw new Error('The adapter reported a different protocol (' + report.protocol.code + ').');
+    }
+    return report;
+  });
+}
+
 export async function readProtocol(session) {
   const number = readValue(await session.command('ATDPN'), 'ATDPN', /^A?[1-9]$/);
   if (!number) throw new Error('The reported OBD protocol is unavailable or unsupported.');
@@ -166,6 +291,10 @@ export async function readProtocol(session) {
 
 export async function readVehicleHealth(session) {
   await prepareOBD(session);
+  return readVehiclePid00(session);
+}
+
+async function readVehiclePid00(session) {
   const raw = await session.command('0100', 20000);
   vehicleReplyLines(raw, '0100');
   const protocol = await readProtocol(session);

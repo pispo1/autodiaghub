@@ -22,6 +22,8 @@ Give named vehicles a local ID independent of their PSA catalog definition. Tag 
 
 Adapter checks and a read-only stored-code request verify the connection from iPhone to vehicle before expanding generic mode coverage and implementing the PSA workflow. Keep response parsing independent of BLE so it can be tested with synthetic data.
 
+Report adapter command acceptance separately from verified multi-frame communication. A firmware banner and a setting acknowledgement describe what the adapter reports. A complete calibration ID reply verifies a multi-frame read on the connected vehicle.
+
 ## D-004. Treat Stethos as an optional reference
 
 **Status** · Project direction.

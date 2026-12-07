@@ -76,6 +76,8 @@ Validation for this change: all four synthetic test suites pass (`node --test`),
 - [ ] After initial setup in Safari with beacio, close the app and reopen it with Wi-Fi and cellular data disabled and Bluetooth still enabled.
 - [x] Implement ELM327 Health and the first generic stored-code read. Exercise both with synthetic replies.
 - [x] Display the reported firmware number, supply voltage, protocol code, and actual PID `$00` response in the health check.
+- [x] Verify adapter capability outcomes and a complete or missing multi-frame calibration ID reply in Chrome with simulated BLE and serial adapters. Confirm normal reads work after each check.
+- [x] Verify general adapter details and selected-protocol checks in Chrome with simulated BLE and serial adapters, including a KWP reply, a reported protocol mismatch, and normal reads after restoration.
 - [ ] Run a read on the parked C4 Picasso, repeat it offline, and document the setup and testing results in the [README](README.md).
 - [x] Add desktop Web Serial and exercise serial diagnostics and cleanup with simulated streams.
 - [x] Verify passive diagnostic monitoring with simulated BLE and serial streams, including CAN ID filters, persisted presets, fragmented replies, and normal reads after stopping.

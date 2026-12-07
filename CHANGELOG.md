@@ -26,6 +26,8 @@
 
 ### Added
 
+- Added general adapter diagnostics and a read-only connection check for a selected OBD-II protocol.
+- Added adapter capability checks and a separate read-only multi-frame CAN reply check under **ELM327 Health and settings**.
 - Added **Selected CAN IDs** for raw frame capture and CSV export from specific CAN IDs, with reusable filters.
 - Added **All CAN frames** to the passive monitor for unfiltered 11-bit, 500 kbit/s capture and CSV export.
 - Added **Read fault codes** in Scan and Dashboard to read all eligible scanned modules in one batch, with automatic verification of remembered responders.

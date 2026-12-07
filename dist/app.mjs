@@ -1,7 +1,8 @@
 import { chooseAdapter, openAdapter } from './ble.mjs';
 import { openSerialAdapter } from './serial.mjs';
 import { monitorCanBus, monitorCaptureFile, monitorIds } from './can-monitor.mjs';
-import { readAdapterHealth, readVehicleHealth } from './obd.mjs';
+import { obdProtocols, readAdapterHealth, readGeneralAdapterDetails, readVehicleHealth, testAdapterCapabilities,
+  testVehicleProtocol, verifyAdapterMultiframe } from './obd.mjs';
 import { identifierName, modes, readGeneralOBD } from './modes.mjs';
 import { clearSavedReadings, compareScans, deleteReading, hasReusablePsaScans, historyBackupFile, importHistoryBackup, listReadings, makeReading, rawExchangeFile, saveReading,
   scanBaselines, scanRows, scanSummary, traceSession, trendFor } from './history.mjs';
@@ -19,6 +20,11 @@ const connect = element('connect');
 const connectSerial = element('connect-serial');
 const disconnect = element('disconnect');
 const health = element('health');
+const capabilityCheck = element('adapter-capability-check');
+const multiframeCheck = element('adapter-multiframe-check');
+const generalAdapterRead = element('adapter-general-read');
+const adapterTestProtocol = element('adapter-test-protocol');
+const adapterTestProtocolRun = element('adapter-test-protocol-run');
 const scan = element('scan');
 const discover = element('discover');
 const readAll = element('read-all');
@@ -65,6 +71,8 @@ for (const mode of modes) {
   modePicker.add(new Option(label, mode.id));
   if (!mode.infoOnly) historyMode.add(new Option(label, mode.id));
 }
+for (const [number, label] of obdProtocols) adapterTestProtocol.add(new Option(label, number));
+adapterTestProtocol.value = '6';
 historyMode.add(new Option('PSA ECU snapshots', 'PSA'));
 historyMode.add(new Option('PSA ECU scans', 'PSA-SCAN'));
 historyMode.add(new Option('PSA fault-code batches', 'PSA-DTCS'));
@@ -153,6 +161,8 @@ function renderControls() {
   disconnect.hidden = !session;
   element('vehicle-status').hidden = !session;
   health.disabled = busy || !session;
+  capabilityCheck.disabled = multiframeCheck.disabled = health.disabled;
+  generalAdapterRead.disabled = adapterTestProtocol.disabled = adapterTestProtocolRun.disabled = health.disabled;
   monitorStart.disabled = busy || !session;
   monitorStop.disabled = !stopMonitor;
   const allFrames = monitorMode.value === 'all';
@@ -373,6 +383,13 @@ async function connectAdapter(transport) {
     if (serial) latestSessionTrace.baudRate = baudRate;
     traceStorageFailed = false;
     session = traced;
+    renderValues(element('adapter-capability-values'));
+    status('adapter-capability-status', '');
+    status('adapter-multiframe-status', '');
+    renderValues(element('adapter-general-values'));
+    renderValues(element('adapter-test-protocol-values'));
+    status('adapter-general-status', '');
+    status('adapter-test-protocol-status', '');
     status('connection-status', 'Adapter connected · ' + adapter.name, 'ready');
     status('health-status', 'Ready to check the adapter.');
     if (obdReadTime !== undefined) renderReadTime('obd-read-time', obdReadTime, 'Previous connection');
@@ -398,6 +415,76 @@ disconnect.addEventListener('click', () => {
 });
 
 health.addEventListener('click', () => checkHealth(true));
+capabilityCheck.addEventListener('click', () => {
+  if (capabilityCheck.disabled) return;
+  const rows = [];
+  renderValues(element('adapter-capability-values'));
+  runOperation('adapter-capability-status', 'Testing adapter commands…', async active => {
+    let accepted = 0;
+    try {
+      await testAdapterCapabilities(active, ({ label, command, outcome, reply }) => {
+        if (outcome === 'Accepted') accepted++;
+        rows.push({ label: label + ' · ' + command, value: outcome + ' · ' + reply });
+        renderValues(element('adapter-capability-values'), rows);
+      });
+    } catch (error) {
+      status('adapter-capability-status', error.message, 'error');
+      throw error;
+    }
+    status('adapter-capability-status', accepted + ' of ' + rows.length + ' adapter commands accepted.');
+  });
+});
+multiframeCheck.addEventListener('click', () => {
+  if (multiframeCheck.disabled) return;
+  runOperation('adapter-multiframe-status', 'Requesting OBD-II calibration ID…', async active => {
+    let lengths;
+    try {
+      lengths = await verifyAdapterMultiframe(active);
+    } catch (error) {
+      status('adapter-multiframe-status', 'Inconclusive · ' + error.message);
+      return;
+    }
+    reportVehicleReply();
+    status('adapter-multiframe-status', 'Multi-frame CAN reply verified · ' + lengths.join(', ') + ' payload bytes', 'ready');
+  });
+});
+
+generalAdapterRead.addEventListener('click', () => {
+  if (generalAdapterRead.disabled) return;
+  const rows = [];
+  renderValues(element('adapter-general-values'));
+  runOperation('adapter-general-status', 'Reading adapter details…', async active => {
+    try {
+      await readGeneralAdapterDetails(active, row => {
+        rows.push(row);
+        renderValues(element('adapter-general-values'), rows);
+      });
+    } catch (error) {
+      status('adapter-general-status', error.message, 'error');
+      throw error;
+    }
+    status('adapter-general-status', '');
+  });
+});
+
+adapterTestProtocolRun.addEventListener('click', () => {
+  if (adapterTestProtocolRun.disabled) return;
+  const selected = adapterTestProtocol.value;
+  renderValues(element('adapter-test-protocol-values'));
+  runOperation('adapter-test-protocol-status', 'Testing OBD-II protocol ' + selected + '…', async active => {
+    try {
+      const { protocol, replies } = await testVehicleProtocol(active, selected);
+      renderValues(element('adapter-test-protocol-values'), [
+        { label: 'Protocol ' + protocol.code, value: protocol.description },
+        { label: 'PID $00 replies', value: replies.join(' / ') },
+      ]);
+      reportVehicleReply();
+      status('adapter-test-protocol-status', 'Vehicle reply verified.', 'ready');
+    } catch (error) {
+      status('adapter-test-protocol-status', 'Protocol ' + selected + ' could not be verified · ' + error.message);
+    }
+  });
+});
 
 function parseMonitorFilters(stored) {
   const filters = JSON.parse(stored);

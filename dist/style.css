@@ -132,6 +132,8 @@ dl > div > * { min-width: 0; }
 #adapter-command-input { width: 100%; font-family: monospace; color: inherit; background: transparent; padding: .65rem; }
 #adapter-command-panel > :not(summary) { margin-top: .65rem; }
 #can-monitor-panel > :not(summary) { margin-top: .65rem; }
+#adapter-general-diagnostics > :not(summary) { margin-top: .65rem; }
+#adapter-general-values dd { white-space: pre-line; }
 #psa-parameter-details > :not(summary), #psa-config-details > :not(summary), #psa-ecu-details > :not(summary), #psa-ecu-catalog > .field { margin-top: .65rem; }
 #psa-clear-confirmation { padding: .75rem; border: 1px solid var(--line); border-radius: .5rem; }
 .psa-controls .field select { max-width: 100%; }

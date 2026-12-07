@@ -1,10 +1,76 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chooseAdapter, openAdapter } from '../dist/ble.mjs';
-import { decodeMode03, readAdapterHealth, readVehicleHealth } from '../dist/obd.mjs';
+import { decodeMode03, readAdapterHealth, readGeneralAdapterDetails, readVehicleHealth, testAdapterCapabilities,
+  testVehicleProtocol, verifyAdapterMultiframe } from '../dist/obd.mjs';
 import { readGeneralOBD } from '../dist/modes.mjs';
 import { traceSession } from '../dist/history.mjs';
 import { openSerialAdapter } from '../dist/serial.mjs';
+
+test('capability checks distinguish accepted settings from rejection or missing evidence', async () => {
+  const commands = [];
+  const rows = [];
+  await testAdapterCapabilities({
+    async command(command) {
+      commands.push(command);
+      return { ATV1: '?', ATCRA7E8: 'NO DATA', ATAL: 'ATAL\rOK' }[command] || 'OK';
+    },
+  }, result => rows.push(result));
+  assert.deepEqual(rows.filter(({ command }) => ['ATV1', 'ATCRA7E8', 'ATAL'].includes(command))
+    .map(({ command, outcome, reply }) => [command, outcome, reply]),
+  [['ATV1', 'Rejected', '?'], ['ATCRA7E8', 'Inconclusive', 'NO DATA'], ['ATAL', 'Accepted', 'OK']]);
+  assert.ok(commands.every(command => command.startsWith('AT')));
+  assert.equal(commands.at(-1), 'ATTP0');
+});
+
+test('multi-frame check verifies the calibration ID reply and restores settings after incomplete data', async () => {
+  const commands = [];
+  let response = '013\r0: 49 04 01 53 59 4E\r1: 54 48 45 54 49 43 2D\r2: 30 30 30 30 30 31';
+  const session = {
+    async command(command) {
+      commands.push(command);
+      return { '0904': response, ATDPN: 'A6', ATDP: 'ISO 15765-4 CAN' }[command] || 'OK';
+    },
+  };
+  assert.deepEqual(await verifyAdapterMultiframe(session), [19]);
+  assert.equal(commands.at(-1), 'ATTP0');
+  response = '013\r0: 49 04 01 53 59 4E\r1: 54 48 45 54 49 43 2D';
+  await assert.rejects(verifyAdapterMultiframe(session), /incomplete CAN reply/);
+  assert.equal(commands.at(-1), 'ATTP0');
+  response = '49 04 01 53 59 4E';
+  await assert.rejects(verifyAdapterMultiframe(session), /No complete numbered/);
+});
+
+test('general adapter details interpret both CAN status layouts and retain unavailable replies', async () => {
+  for (const [response, expected] of [['T:01 R:02', 'Transmit errors 1 · Receive errors 2 · T:01 R:02'],
+    ['T:OFF R:0A F:500', 'Transmit off · Receive errors 10 · CAN signal 500 kHz · T:OFF R:0A F:500']]) {
+    const rows = [];
+    await readGeneralAdapterDetails({ async command(command) {
+      return { 'AT@1': 'OBD INTERFACE', 'AT@2': '?', ATIGN: 'ON', ATCS: response, ATPPS: '00:FF F' }[command];
+    } }, row => rows.push(row));
+    assert.equal(rows[1].value, 'Unavailable · ?');
+    assert.equal(rows[3].value, expected);
+  }
+});
+
+test('a selected OBD protocol is verified with PID 00 and restored after a mismatch', async () => {
+  const commands = [];
+  let reported = '5';
+  const session = { async command(command) {
+    commands.push(command);
+    return { '0100': '41 00 BE 3E B8 11', ATDPN: reported, ATDP: 'ISO 14230-4 KWP' }[command] || 'OK';
+  } };
+  assert.deepEqual((await testVehicleProtocol(session, '5')).replies, ['41 00 BE 3E B8 11']);
+  assert.ok(commands.includes('ATM0'));
+  assert.ok(commands.indexOf('ATTP5') < commands.indexOf('0100'));
+  assert.equal(commands.at(-1), 'ATTP0');
+  reported = 'A6';
+  await assert.rejects(testVehicleProtocol(session, '5'), /different protocol \(A6\)/);
+  assert.equal(commands.at(-1), 'ATTP0');
+  const previousLength = commands.length;
+  await assert.rejects(testVehicleProtocol(session, 'A'), /standard OBD-II protocol/);
+  assert.equal(commands.length, previousLength);
+});
 
 test('decodes legacy, CAN, multiline CAN, and empty replies', () => {
   assert.deepEqual(decodeMode03('03\r43 01 33 00 00 00 00', '3'), ['P0133']);
