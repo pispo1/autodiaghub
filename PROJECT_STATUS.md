@@ -114,6 +114,7 @@ Validation for this change: all four synthetic test suites pass (`node --test`),
 - [x] Verify batch module selection, per-module outcomes, saving to History, and trace snapshots in Chrome with simulated BLE and serial adapters.
 - [x] Verify one-tap fault-code reads after a scan and after reopening the app. Simulated BLE and serial traces show that remembered responders are verified before fault reads and that no clear command is sent.
 - [x] Verify skipped outcomes, unconfirmed-model reads, and expandable per-ECU exchanges in Chrome with simulated BLE and serial adapters. Synthetic tests cover agreement and conflicts between model candidates and escaped raw exchanges in exported reports.
+- [x] Verify **Read fault codes during full scans** opens its own results in **ECU fault codes**, with zero codes, a returned code and status flags, and failed or skipped reads in simulated Chrome BLE and serial sessions.
 - [x] Export standalone HTML reports from scan results, fault-code batches, and History, with expandable details and a print layout.
 - [x] Verify live and saved HTML downloads, opening the report offline, and printing expandable details in Chrome with simulated BLE.
 - [x] Add searchable ECU parameters, batch reads, readable UDS status flags, and locally saved ECU snapshots.

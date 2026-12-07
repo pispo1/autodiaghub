@@ -397,6 +397,7 @@ async function scanPsaOnce(session, variant, models, onResult, {
         try {
           const faults = await withTarget(session, model, active => readTargetDtcs(active, model));
           result.faults = faults.map(({ code }) => code);
+          result.faultDetails = faultRows(faults);
         } catch (error) {
           if (!(error instanceof OBDReplyError)) throw error;
           result.faultError = error.message;
@@ -578,6 +579,7 @@ export async function scanPsaEcus(session, variant, models, onResult, {
         try {
           const faults = await withTarget(counted, model, active => readTargetDtcs(active, model), connectionProfiles[key]);
           result.faults = faults.map(({ code }) => code);
+          result.faultDetails = faultRows(faults);
         } catch (error) {
           result.faultError = error.message;
           if (!(error instanceof OBDReplyError)) { onResult(ecu.id, result); throw error; }
@@ -716,6 +718,11 @@ const udsStatuses = [
   'Test incomplete since last clear', 'Failed since last clear',
   'Test incomplete this cycle', 'Warning indicator requested',
 ];
+
+export const faultRows = (faults) => faults.map(({ code, description, status, flags }) => ({
+  label: code,
+  value: [description, flags?.join(', '), 'Status $' + status].filter(Boolean).join(' · '),
+}));
 
 export function decodePsaDtcs(data, descriptions) {
   if (data.length < 1 || (data.length - 1) % 4 !== 0) {

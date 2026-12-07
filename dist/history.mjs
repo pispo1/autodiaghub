@@ -55,6 +55,7 @@ function validScan(scan) {
     scan.ecus.every(ecu => typeof ecu?.id === 'string' && typeof ecu.name === 'string' &&
       typeof ecu.state === 'string' && Object.hasOwn(scanStateLabels, ecu.state) && optionalText(ecu.faultError) &&
       optionalText(ecu.faultModelKey) &&
+      (ecu.faultDetails === undefined || validRows(ecu.faultDetails)) &&
       (ecu.scenarios === undefined || (Array.isArray(ecu.scenarios) && ecu.scenarios.every(validScenario))) &&
       (ecu.connectionProfiles === undefined || (ecu.connectionProfiles && typeof ecu.connectionProfiles === 'object' &&
         !Array.isArray(ecu.connectionProfiles) && Object.values(ecu.connectionProfiles).every(validConnectionProfile))) &&

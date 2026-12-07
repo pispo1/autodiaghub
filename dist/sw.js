@@ -1,4 +1,4 @@
-const cacheName = 'autodiaghub-shell-v73';
+const cacheName = 'autodiaghub-shell-v74';
 const assetPaths = [
   'index.html', 'style.css', 'app.mjs', 'ble.mjs', 'obd.mjs', 'modes.mjs', 'history.mjs', 'session-trace.mjs',
   'adapter-session.mjs', 'serial.mjs', 'session-replay.mjs', 'vehicle-profiles.mjs', 'can-monitor.mjs',

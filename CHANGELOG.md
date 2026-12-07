@@ -14,6 +14,7 @@
 
 ### Fixed
 
+- Full scans with fault-code reads enabled now open **ECU fault codes** with the scan results, including when no codes were returned.
 - Raw diagnostic commands accepts pasted `AT SP 6` as `AT TP 6`, handles copied line-continuation markers, and explains why resets, routine control, or fault clears block a batch.
 
 ### Removed

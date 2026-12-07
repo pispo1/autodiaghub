@@ -3,7 +3,7 @@ import { deleteReusablePsaScan, faultExchangeText, latestReusablePsaScan, listRe
 import { psaReportFile } from './psa-report.mjs';
 import { addVehicleProfile, dashboardPreset, deleteVehicleProfile, listVehicleProfiles, readVehicleSelection, renameVehicleProfile, saveDashboardPreset,
   vehicleProfileMetadata, vehicleSelectionKey } from './vehicle-profiles.mjs';
-import { availablePsaParameters, clearPsaDtcs, ecuIdentificationIds, formatHex, readPsaDtcBatch,
+import { availablePsaParameters, clearPsaDtcs, ecuIdentificationIds, faultRows, formatHex, readPsaDtcBatch,
   readPsaDtcs, readPsaParameters, retryPsaIdentification, scanPsaEcus, psaConnectionLabel, psaIdentificationRetryTarget,
   psaModelForRoute, psaScanRouteVersion, sharedPsaDtcModel } from './psa.mjs';
 import { correlatePsaIdentity, decodePsaReply, definitionPath, identifiedPsaModelKey, parameterLayout } from './psa-decode.mjs';
@@ -12,10 +12,6 @@ const searchText = (value) => value.normalize('NFD').replace(/[\u0300-\u036f]/g,
 const architecturePinoutSource = 'https://github.com/ludwig-v/arduino-psa-diag#pinout';
 const readableHex = (payload) => payload.match(/../g)?.join(' ') || payload;
 const isConfiguration = ({ kind }) => kind === 'config';
-const faultRows = (faults) => faults.map(({ code, description, status: dtcStatus, flags }) => ({
-  label: code,
-  value: [description, flags?.join(', '), 'Status $' + dtcStatus].filter(Boolean).join(' · '),
-}));
 const decodingLabels = {
   decoded: 'Decoded from PSA-RE', partial: 'Partially decoded', undefined: 'No definition available',
   raw: 'Raw data only', invalid: 'Invalid, unavailable or reserved value', error: 'Communication error',
@@ -143,6 +139,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   const identifyButton = element('psa-identify');
   const dtcButton = element('psa-read-dtcs');
   const dtcBatchPanel = element('psa-dtc-batch');
+  const scanFaults = element('psa-scan-faults');
   const dtcBatchField = element('psa-dtc-batch-targets');
   const dtcBatchList = element('psa-dtc-batch-list');
   const readDtcBatchButton = element('psa-dtc-batch-read');
@@ -420,7 +417,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
       button.hidden = !canReadScanned;
       button.disabled = !connected || busy || !canReadScanned;
     }
-    dtcBatchPanel.hidden = targets.length === 0 && !pendingDtcBatch && !readingScannedDtcs &&
+    dtcBatchPanel.hidden = scanFaults.hidden && targets.length === 0 && !pendingDtcBatch && !readingScannedDtcs &&
       !element('psa-dtc-batch-status').textContent;
     dtcBatchField.hidden = targets.length === 0;
     dtcBatchField.disabled = busy;
@@ -1107,6 +1104,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     renderDashboardPins();
     selectedDtcTargets.clear();
     clearDtcBatch();
+    scanFaults.hidden = true;
     refreshScanReuse();
     pendingScan = undefined;
     element('psa-scan-save-actions').hidden = true;
@@ -1330,6 +1328,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
 
   scanButton.addEventListener('click', () => {
     if (scanButton.disabled) return;
+    scanFaults.hidden = true;
     reset();
     runEcuScan(selectedVariant);
   });
@@ -1395,6 +1394,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
         scanning = false;
         stopScan.hidden = true;
         progress.hidden = true;
+        if (report.includeFaults) showScanFaults(report);
         if (traced.exchanges.length) {
           pendingScan = makePsaScan({ ...report, outcome, exchanges: traced.exchanges });
           if (!retrying && pendingScan && outcome === 'complete') {
@@ -1416,6 +1416,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
 
   reuseButton.addEventListener('click', () => {
     if (reuseButton.disabled) return;
+    scanFaults.hidden = true;
     reset();
     for (const ecu of selectedVariant.ecus) {
       if (!ecu.models.length || !lastScan.ids.includes(ecu.id)) continue;
@@ -1586,6 +1587,29 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     element('psa-dtc-batch-save-actions').hidden = true;
     status('psa-dtc-batch-status', '');
     status('psa-dtc-batch-save-status', '');
+  }
+
+  function showScanFaults(report) {
+    const detected = report.ecus.filter(({ state }) => state === 'detected');
+    let codes = 0;
+    let read = 0;
+    const rows = detected.flatMap(({ id, name, faults, faultDetails, faultError, faultModelKey }) => {
+      const link = selectedVariant.ecus.find(ecu => ecu.id === id)?.models.find(({ key }) => key === faultModelKey);
+      const label = psaModuleName(link?.name, name);
+      if (faultError) return [{ label, value: 'Read failed · ' + faultError }];
+      if (!faults) return [{ label, value: 'Skipped · No fault-code read recorded during the scan' }];
+      read++;
+      codes += faults.length;
+      if (!faults.length) return [{ label, value: 'No matching DTCs returned' }];
+      return faultDetails?.length ? faultDetails.map(({ label: code, value }) => ({ label: label + ' · ' + code, value })) :
+        [{ label, value: faults.join(', ') }];
+    });
+    status('psa-scan-fault-status', read + ' of ' + detected.length + ' detected ECU groups read successfully' +
+      (read ? ' · ' + codes + (codes === 1 ? ' fault code' : ' fault codes') : ' · No fault-code reads succeeded'));
+    renderValues(element('psa-scan-fault-values'), rows);
+    scanFaults.hidden = false;
+    dtcBatchPanel.hidden = false;
+    dtcBatchPanel.open = true;
   }
 
   function showDtcBatch(modules, exchanges, interruption) {

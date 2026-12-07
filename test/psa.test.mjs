@@ -925,6 +925,7 @@ test('optional scan faults use the discovered framing after comparison and never
   });
   const result = await compareOne(session, extendedModel, { includeFaults: true });
   assert.deepEqual(result.faults, []);
+  assert.deepEqual(result.faultDetails, []);
   assert.equal(session.commands.filter(c => c === '190209').length, 1);
   assert.ok(!session.commands.some(c => c.startsWith('14')));
   assert.equal(result.scenarios.length, 3);

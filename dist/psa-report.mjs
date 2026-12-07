@@ -51,7 +51,7 @@ function scanReport(scan) {
       if (module === faultModule && ecu.faults) {
         summary = ecu.faults.length ? ecu.faults.length + (ecu.faults.length === 1 ? ' fault code' : ' fault codes') :
           'No matching DTCs returned';
-        if (ecu.faults.length) details.unshift({ label: 'Codes', value: ecu.faults.join(', ') });
+        if (ecu.faults.length) details.unshift(...(ecu.faultDetails ?? [{ label: 'Codes', value: ecu.faults.join(', ') }]));
       } else if (module === faultModule && ecu.faultError) {
         summary = 'Read failed';
         details.unshift({ label: 'Fault-code read', value: ecu.faultError });
