@@ -1,4 +1,4 @@
-import { deleteReusablePsaScan, faultExchangeText, latestReusablePsaScan, listReadings, makePsaDtcBatch, makePsaLiveReading, makePsaReading, makePsaScan, rawExchangeFile,
+import { deleteReusablePsaScan, failingFaultSummary, faultCodeGroups, faultExchangeText, latestReusablePsaScan, listReadings, makePsaDtcBatch, makePsaLiveReading, makePsaReading, makePsaScan, rawExchangeFile,
   psaModuleName, respondingModules, saveReusablePsaScan, scanStateLabels, scanSummary, traceSession, variantCheckStatus } from './history.mjs';
 import { psaReportFile } from './psa-report.mjs';
 import { addVehicleProfile, dashboardPreset, deleteVehicleProfile, listVehicleProfiles, readVehicleSelection, renameVehicleProfile, saveDashboardPreset,
@@ -12,6 +12,19 @@ const searchText = (value) => value.normalize('NFD').replace(/[\u0300-\u036f]/g,
 const architecturePinoutSource = 'https://github.com/ludwig-v/arduino-psa-diag#pinout';
 const readableHex = (payload) => payload.match(/../g)?.join(' ') || payload;
 const isConfiguration = ({ kind }) => kind === 'config';
+
+export function appendFaultSummary(container, text) {
+  const summary = failingFaultSummary(text);
+  if (!summary) {
+    if (text != null) container.append(text);
+    return;
+  }
+  const failing = document.createElement('strong');
+  failing.className = 'fault-count-failing';
+  failing.textContent = summary[0];
+  container.append(failing, summary[1]);
+}
+
 const decodingLabels = {
   decoded: 'Decoded from PSA-RE', partial: 'Partially decoded', undefined: 'No definition available',
   raw: 'Raw data only', invalid: 'Invalid, unavailable or reserved value', error: 'Communication error',
@@ -153,6 +166,8 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   const captureResults = element('psa-capture-results');
   const referenceRows = new Map();
   const results = new Map();
+  const liveFaultCounts = new Map();
+  const faultCountKey = (ecuId, route) => JSON.stringify([ecuId, route]);
   const verifiedEcus = new Set();
   const selectedDtcTargets = new Set();
   const catalogRows = new Map();
@@ -381,7 +396,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
         const label = [name, modelName, variant].filter(Boolean).join(' · ');
         const skip = candidates.length > 1 && unconfirmed ? 'Possible models have no common supported fault-code read' :
           'No supported fault-code read on this route';
-        entries.push({ id: ecu.id + ':' + (modelKey || route), label, name, route, modelName, variant, model, skip });
+        entries.push({ id: ecu.id + ':' + (modelKey || route), ecuId: ecu.id, label, name, route, modelName, variant, model, skip });
       }
     }
     return entries;
@@ -557,6 +572,8 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     previousConnection = false;
     renderReadTime('psa-read-time');
     renderValues(element('psa-values'));
+    element('psa-fault-values').replaceChildren();
+    element('psa-fault-values').hidden = true;
     renderPsaExplanations(element('psa-explanations'), [], renderValues);
     element('psa-raw-replies').replaceChildren();
     element('psa-download-exchange').hidden = true;
@@ -811,9 +828,22 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   }
 
   function showFaults(faults, exchanges) {
+    const ecu = currentEcu();
+    const model = currentModel();
+    const key = faultCountKey(ecu.id, model.requestId + ' → ' + model.responseId);
     const rows = faultRows(faults);
-    if (!rows.length) rows.push({ label: 'Trouble codes', value: 'No matching DTCs returned' });
-    showSnapshot(rows, exchanges);
+    const { summary: count } = faultCodeGroups(rows);
+    liveFaultCounts.set(key, count);
+    renderScanResults();
+    showSnapshot(rows.length ? rows : [{ label: 'Trouble codes', value: 'No matching DTCs returned' }], exchanges);
+    if (!rows.length) return;
+    element('psa-values').hidden = true;
+    const container = element('psa-fault-values');
+    const summary = document.createElement('p');
+    appendFaultSummary(summary, count);
+    container.append(summary);
+    appendFaultRows(container, rows);
+    container.hidden = false;
   }
 
   function showRawReplies(exchanges) {
@@ -1012,6 +1042,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   function disconnectSession() {
     stopDashboard();
     verifiedEcus.clear();
+    liveFaultCounts.clear();
     dtcsRead = false;
     previousConnection = true;
     hideConfirmation();
@@ -1051,6 +1082,11 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
           ? '$' + variantCheck.request + ' · ' + variantCheckStatus(variantCheck) : '';
         details.textContent = [...identification, modules.length > 1 ? route : '', check,
           result.state === 'detected' ? currentStatus(ecu) : ''].filter(Boolean).join(' · ');
+        const faultCount = liveFaultCounts.get(faultCountKey(id, route));
+        if (faultCount) {
+          if (details.textContent) details.append(' · ');
+          appendFaultSummary(details, faultCount);
+        }
         button.append(title);
         if (details.textContent) button.append(details);
         item.append(button);
@@ -1070,6 +1106,11 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     for (const { key } of ecu.models) referenceRows.delete(key);
     results.set(ecu.id, { ...result, lastSeen: Date.now() });
     verifiedEcus.add(ecu.id);
+    if (result.faultDetails) {
+      const modules = respondingModules(result);
+      const target = modules.find(module => module.modelKey === result.faultModelKey);
+      if (target) liveFaultCounts.set(faultCountKey(ecu.id, target.route), faultCodeGroups(result.faultDetails).summary);
+    }
     catalogRows.get(ecu.id).textContent = currentStatus(ecu);
     if (result.state === 'detected' || result.state === 'rejected') reportVehicleReply();
     renderScanResults();
@@ -1103,6 +1144,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     }
     renderDashboardPins();
     selectedDtcTargets.clear();
+    liveFaultCounts.clear();
     clearDtcBatch();
     scanFaults.hidden = true;
     refreshScanReuse();
@@ -1591,25 +1633,37 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
 
   function showScanFaults(report) {
     const detected = report.ecus.filter(({ state }) => state === 'detected');
+    const container = element('psa-scan-fault-values');
+    container.replaceChildren();
     let codes = 0;
     let read = 0;
-    const rows = detected.flatMap(({ id, name, faults, faultDetails, faultError, faultModelKey }) => {
+    for (const { id, name, faults, faultDetails, faultError, faultModelKey } of detected) {
       const link = selectedVariant.ecus.find(ecu => ecu.id === id)?.models.find(({ key }) => key === faultModelKey);
       const label = psaModuleName(link?.name, name);
-      if (faultError) return [{ label, value: 'Read failed · ' + faultError }];
-      if (!faults) return [{ label, value: 'Skipped · No fault-code read recorded during the scan' }];
-      read++;
-      codes += faults.length;
-      if (!faults.length) return [{ label, value: 'No matching DTCs returned' }];
-      return faultDetails?.length ? faultDetails.map(({ label: code, value }) => ({ label: label + ' · ' + code, value })) :
-        [{ label, value: faults.join(', ') }];
-    });
+      if (faults) {
+        read++;
+        codes += faults.length;
+      }
+      const details = faultDetails ?? (faults || []).map(code => ({ label: code, value: 'Status unavailable' }));
+      const summary = faultError ? 'Read failed · ' + faultError :
+        !faults ? 'Skipped · No fault-code read recorded during the scan' :
+        !faults.length ? 'No matching DTCs returned' : faultCodeGroups(details).summary;
+      const group = container.appendChild(document.createElement('div'));
+      renderValues(group.appendChild(document.createElement('dl')), [{ label, value: summary }]);
+      appendFaultRows(group, details);
+    }
     status('psa-scan-fault-status', read + ' of ' + detected.length + ' detected ECU groups read successfully' +
       (read ? ' · ' + codes + (codes === 1 ? ' fault code' : ' fault codes') : ' · No fault-code reads succeeded'));
-    renderValues(element('psa-scan-fault-values'), rows);
+    container.hidden = !detected.length;
     scanFaults.hidden = false;
     dtcBatchPanel.hidden = false;
     dtcBatchPanel.open = true;
+  }
+
+  function appendFaultRows(container, rows) {
+    const { visible, other } = faultCodeGroups(rows);
+    if (visible.length) renderValues(container.appendChild(document.createElement('dl')), visible);
+    if (other.length) dataDetails(container, 'Other confirmed faults (' + other.length + ')', other, renderValues);
   }
 
   function showDtcBatch(modules, exchanges, interruption) {
@@ -1618,8 +1672,9 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
       const { label, summary, details } = module;
       const group = document.createElement('div');
       const list = document.createElement('dl');
-      renderValues(list, [{ label, value: summary }, ...details]);
+      renderValues(list, [{ label, value: summary }]);
       group.append(list);
+      appendFaultRows(group, details);
       const text = faultExchangeText(exchanges, module);
       if (text) {
         const raw = document.createElement('details');
@@ -1703,15 +1758,19 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
           status('psa-dtc-batch-status', 'Checked ' + done + ' of ' + total + ' modules…');
         }) : { results: [], interruption: verificationError };
       const targetIndices = new Map(targets.map(({ id }, index) => [id, index]));
-      const modules = entries.map(({ id, label, name, route, modelName, variant, model, skip }) => {
+      const modules = entries.map(({ id, ecuId, label, name, route, modelName, variant, model, skip }) => {
         const index = targetIndices.get(id);
         const result = results[index];
         const details = faultRows(result?.faults || []);
         const summary = !model ? 'Skipped · ' + skip : !result ? 'Not attempted' : !result.faults ? 'Read failed · ' + result.error :
-          !details.length ? 'No matching DTCs returned' : details.length + (details.length === 1 ? ' fault code' : ' fault codes');
+          !details.length ? 'No matching DTCs returned' : faultCodeGroups(details).summary;
+        if (connected && result?.faults) {
+          liveFaultCounts.set(faultCountKey(ecuId, route), faultCodeGroups(details).summary);
+        }
         return { label, name, route, model: modelName, variant, summary, details,
           exchangeStart: result && boundaries[index], exchangeEnd: result && boundaries[index + 1] };
       });
+      if (connected) renderScanResults();
       const rows = modules.flatMap(({ label, summary, details }) =>
         [{ label, value: summary }, ...details.map(code => ({ label: label + ' · ' + code.label, value: code.value }))]);
       if (interruption) rows.push({ label: 'Batch interrupted', value: interruption });
@@ -1753,6 +1812,8 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   confirmClear.addEventListener('click', () => {
     if (confirmClear.disabled || element('psa-clear-confirmation').hidden) return;
     const model = currentModel();
+    liveFaultCounts.delete(faultCountKey(currentEcu().id, model.requestId + ' → ' + model.responseId));
+    renderScanResults();
     dtcsRead = false;
     hideConfirmation();
     runOperation('psa-read-status', 'Checking the selected ECU and clearing DTCs…', async (session) => {

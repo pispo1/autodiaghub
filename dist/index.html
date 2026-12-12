@@ -12,7 +12,7 @@
   <header class="topbar">
     <h1 class="brand">
       <span class="brand-mark" aria-hidden="true">AD</span> AutoDiagHub
-      <small id="app-version" class="app-version">v76</small>
+      <small id="app-version" class="app-version">v80</small>
     </h1>
     <div class="cache-controls">
       <span id="offline" class="offline" role="status">Checking offline availability…</span>
@@ -272,7 +272,7 @@
               <div id="psa-scan-faults" class="psa-controls" hidden>
                 <h2>Read during scan</h2>
                 <p id="psa-scan-fault-status" class="read-status" role="status"></p>
-                <dl id="psa-scan-fault-values" hidden></dl>
+                <div id="psa-scan-fault-values" hidden></div>
               </div>
               <fieldset id="psa-dtc-batch-targets">
                 <legend>Verified modules</legend>
@@ -371,6 +371,7 @@
                 </div>
               <time id="psa-read-time" class="read-time" hidden></time>
               <dl id="psa-values" hidden></dl>
+              <div id="psa-fault-values" hidden></div>
               <div id="psa-explanations" class="parameter-explanations" hidden></div>
                 <div class="actions" id="psa-save-actions" hidden>
                   <button id="psa-save" type="button">Save ECU snapshot</button>

@@ -719,9 +719,10 @@ const udsStatuses = [
   'Test incomplete this cycle', 'Warning indicator requested',
 ];
 
-export const faultRows = (faults) => faults.map(({ code, description, status, flags }) => ({
+export const faultRows = (faults) => faults.map(({ code, description, status, flags, failing }) => ({
   label: code,
   value: [description, flags?.join(', '), 'Status $' + status].filter(Boolean).join(' · '),
+  ...(failing === undefined ? {} : { failing }),
 }));
 
 export function decodePsaDtcs(data, descriptions) {
@@ -733,7 +734,10 @@ export function decodePsaDtcs(data, descriptions) {
     const [high, low, type, status] = data.slice(index, index + 4);
     const code = decodeDtc(high, low);
     const flags = udsStatuses.filter((_, bit) => (data[0] & status & (1 << bit)) !== 0);
-    faults.push({ code: code + '-' + hex(type), description: descriptions[code], status: hex(status), flags });
+    // Only classify an inactive record as confirmed when the ECU advertises that flag too.
+    const failing = data[0] & 1 ? (status & 1 ? true : flags.includes('Confirmed') ? false : undefined) : undefined;
+    faults.push({ code: code + '-' + hex(type), description: descriptions[code], status: hex(status), flags,
+      ...(failing === undefined ? {} : { failing }) });
   }
   return faults;
 }

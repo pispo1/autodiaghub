@@ -64,9 +64,43 @@ function validScan(scan) {
 }
 
 const validRows = (rows) => Array.isArray(rows) &&
-  rows.every((row) => typeof row?.label === 'string' && typeof row.value === 'string');
+  rows.every((row) => typeof row?.label === 'string' && typeof row.value === 'string' &&
+    (row.failing === undefined || typeof row.failing === 'boolean'));
 const hasRows = (reading) => validRows(reading.rows) && reading.rows.length > 0;
 const optionalText = (value) => value === undefined || typeof value === 'string';
+
+// Documented SAE J2012 failure types. Unknown and unspecified subtypes stay as code suffixes.
+const faultCharacteristics = {
+  '11': 'Short to ground',
+  '12': 'Short to battery',
+  '13': 'Open circuit',
+  '14': 'Short to ground or open circuit',
+  '55': 'Not configured',
+  '62': 'Signal comparison fault',
+  '87': 'Missing message',
+  '92': 'Performance or incorrect operation',
+  '96': 'Internal component fault',
+};
+
+export function faultCharacteristic({ label, value }) {
+  // Saved batch rows may prefix the code with the module name.
+  const subtype = /(?:^| · )[PBCU][0-3][0-9A-F]{3}-([0-9A-F]{2})$/.exec(label)?.[1];
+  if (subtype && /(?:^| · )Status \$[0-9A-F]{2}$/.test(value)) return faultCharacteristics[subtype];
+}
+
+export function faultCodeGroups(rows) {
+  const failing = rows.filter(row => row.failing === true);
+  const other = rows.filter(row => row.failing === false);
+  const unclassified = rows.length - failing.length - other.length;
+  const grouped = rows.length > 0 && unclassified === 0;
+  const summary = grouped ? failing.length + ' currently failing · ' + other.length + ' other confirmed' :
+    rows.length + (rows.length === 1 ? ' fault code' : ' fault codes');
+  return { summary, grouped, visible: grouped ? failing : rows, other: grouped ? other : [] };
+}
+
+export function failingFaultSummary(summary) {
+  return /^([1-9]\d* currently failing)( · \d+ other confirmed)$/.exec(summary)?.slice(1);
+}
 
 function hasExchanges(exchanges) {
   return Array.isArray(exchanges) && exchanges.length > 0 && exchanges.every((exchange) =>

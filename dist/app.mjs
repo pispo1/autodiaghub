@@ -4,11 +4,11 @@ import { monitorCanBus, monitorCaptureFile, monitorIds } from './can-monitor.mjs
 import { obdProtocols, readAdapterHealth, readGeneralAdapterDetails, readVehicleHealth, testAdapterCapabilities,
   testVehicleProtocol, verifyAdapterMultiframe } from './obd.mjs';
 import { identifierName, modes, readGeneralOBD } from './modes.mjs';
-import { clearSavedReadings, compareScans, deleteReading, hasReusablePsaScans, historyBackupFile, importHistoryBackup, listReadings, makeReading, rawExchangeFile, saveReading,
+import { clearSavedReadings, compareScans, deleteReading, faultCharacteristic, hasReusablePsaScans, historyBackupFile, importHistoryBackup, listReadings, makeReading, rawExchangeFile, saveReading,
   scanBaselines, scanRows, scanSummary, traceSession, trendFor } from './history.mjs';
 import { runCanCommandBatch } from './psa.mjs';
 import { identifiedPsaModelKey } from './psa-decode.mjs';
-import { mountPsaView, renderPsaExplanations } from './psa-view.mjs';
+import { appendFaultSummary, mountPsaView, renderPsaExplanations } from './psa-view.mjs';
 import { psaReportFile, supportsPsaReport } from './psa-report.mjs';
 import { activeVehicleProfileMetadata, listVehicleProfiles } from './vehicle-profiles.mjs';
 import { createSessionTrace, readSessionTrace, saveSessionTrace, sessionTraceFile, sessionTraceKey } from './session-trace.mjs';
@@ -644,7 +644,14 @@ function renderValues(list, rows = []) {
     const label = document.createElement('dt');
     const value = document.createElement('dd');
     label.textContent = entry.label;
-    value.textContent = entry.value;
+    appendFaultSummary(value, entry.value);
+    const characteristic = faultCharacteristic(entry);
+    if (characteristic) {
+      const field = document.createElement('span');
+      field.className = 'fault-characteristic';
+      field.textContent = 'Characteristic · ' + characteristic;
+      value.append(field);
+    }
     line.append(label, value);
     list.append(line);
   }

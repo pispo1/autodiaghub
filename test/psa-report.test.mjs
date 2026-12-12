@@ -42,3 +42,17 @@ test('batch HTML escapes imported content and supports batches saved before rout
   assert.match(detailed.contents, /Raw exchanges<\/summary><pre>&gt; 190209\n68D &lt;raw reply&gt;/);
   assert.doesNotMatch(detailed.contents, /22F0FE/);
 });
+
+test('batch HTML shows failing codes inline and retains other confirmed codes in details and print', () => {
+  const details = [{ label: 'B1328-11', value: 'Test failed · Status $09', failing: true },
+    { label: 'B1003-55', value: 'Confirmed · Status $08', failing: false },
+    { label: 'P0563-00', value: 'Confirmed · Status $08', failing: false }];
+  const report = psaReportFile(makePsaDtcBatch({ ...vehicle, rows: details, modules: [{
+    name: 'Example ECU', route: '752 → 652', model: 'Example', summary: '1 currently failing · 2 other confirmed', details,
+  }] }));
+  assert.match(report.contents, /<strong class="fault-count-failing">1 currently failing<\/strong> · 2 other confirmed/);
+  assert.match(report.contents, /<dt>B1328-11<\/dt><dd>Test failed · Status \$09<span class="fault-characteristic">Characteristic · Short to ground/);
+  assert.match(report.contents, /<details><summary>Other confirmed faults \(2\).*B1003-55.*Characteristic · Not configured/);
+  assert.match(report.contents, /class="print-details".*B1003-55.*Characteristic · Not configured/);
+  assert.match(report.contents, /<dt>P0563-00<\/dt><dd>Confirmed · Status \$08<\/dd>/);
+});

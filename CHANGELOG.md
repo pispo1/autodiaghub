@@ -4,6 +4,9 @@
 
 ### Changed
 
+- Show nonzero currently failing fault counts as red badges in the ECU list, fault results, and HTML reports.
+- Show a **Characteristic** for recognized UDS fault subtypes in fault results and HTML reports.
+- Show current-connection fault counts in the detected ECU list and group failing and other confirmed UDS faults in the app and HTML reports.
 - Fault-code batches list skipped ECUs with reasons, show expandable raw exchanges per attempted read, and read unconfirmed models when their verified diagnostic profiles agree.
 - Dashboard reads show each decoded value on its own row, grouped by pinned parameter.
 - Opened Parameters by default on supported ECUs and moved **Read parameters** above the list.

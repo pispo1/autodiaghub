@@ -241,7 +241,7 @@ test('reads one documented parameter, keeps raw bytes, and reads only UDS active
   assert.deepEqual([explanation.request, explanation.response], ['22D42E', '62D42E60']);
   assert.match(explanation.fields[0].value, /Bits 1\.7-1\.0 · 0x60 represents 96\. 96 × 0\.5 = 48 %/);
   assert.deepEqual(await readPsaDtcs(session, esp), [
-    { code: 'P0562-01', description: 'ESP ECU electrical supply', status: '09', flags: ['Test failed', 'Confirmed'] },
+    { code: 'P0562-01', description: 'ESP ECU electrical supply', status: '09', flags: ['Test failed', 'Confirmed'], failing: true },
   ]);
   assert.deepEqual(decodePsaDtcs([0xff], {}), []);
   assert.throws(() => decodePsaDtcs([0xff, 0x01], {}), /incomplete/);
@@ -330,6 +330,12 @@ test('reads legacy PSA KWP codes and verifies the addressed ECU after clearing',
   assert.deepEqual(session.commands.filter((command) => !command.startsWith('AT')),
     ['10C0', '17FF00', '1081', '10C0', '17FF00', '14FF00', '17FF00', '1081']);
   assert.ok(session.commands.includes('ATCRA652'));
+});
+
+test('only classifies failing or confirmed-only faults when the ECU reports the failure flag', () => {
+  const records = [0x05, 0x62, 1, 0x09, 0x05, 0x63, 2, 0x08];
+  assert.deepEqual(decodePsaDtcs([0x09, ...records], {}).map(({ failing }) => failing), [true, false]);
+  assert.deepEqual(decodePsaDtcs([0x08, ...records], {}).map(({ failing }) => failing), [undefined, undefined]);
 });
 
 test('batch DTC reads keep empty lists and ECU failures separate and continue to the next target', async () => {

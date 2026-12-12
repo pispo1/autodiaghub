@@ -1,4 +1,4 @@
-import { faultExchangeText, isReading, psaModuleName, respondingModules, scanRows, scanSummary } from './history.mjs';
+import { failingFaultSummary, faultCharacteristic, faultCodeGroups, faultExchangeText, isReading, psaModuleName, respondingModules, scanRows, scanSummary } from './history.mjs';
 
 const htmlEntities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, char => htmlEntities[char]);
@@ -8,20 +8,35 @@ export function supportsPsaReport(reading) {
 }
 
 function detailList(rows) {
-  return '<dl>' + rows.map(({ label, value }) =>
-    '<dt>' + escapeHtml(label) + '</dt><dd>' + escapeHtml(value) + '</dd>').join('') + '</dl>';
+  return '<dl>' + rows.map(row => {
+    const characteristic = faultCharacteristic(row);
+    return '<dt>' + escapeHtml(row.label) + '</dt><dd>' + escapeHtml(row.value) +
+      (characteristic ? '<span class="fault-characteristic">Characteristic · ' + escapeHtml(characteristic) + '</span>' : '') + '</dd>';
+  }).join('') + '</dl>';
+}
+
+function reportFaultRows(rows) {
+  const { visible, other } = faultCodeGroups(rows);
+  const stored = other.length ? detailList(other) : '';
+  return (visible.length ? detailList(visible) : '') +
+    (stored ? '<details><summary>Other confirmed faults (' + other.length + ')</summary>' + stored + '</details>' +
+      '<div class="print-details">' + stored + '</div>' : '');
 }
 
 function moduleRow(entry, exchanges) {
   const { name, route, model, variant, summary, details } = entry;
-  const list = details.length ? detailList(details) : '';
+  const faults = entry.faultDetails ?? (details.some(row => typeof row.failing === 'boolean') ? details : undefined);
+  const list = details.length && faults !== details ? detailList(details) : '';
   const expandable = list ? '<details><summary>Details</summary>' + list + '</details>' +
     '<div class="print-details">' + list + '</div>' : '';
   const raw = faultExchangeText(exchanges, entry);
   const rawDetails = raw ? '<details><summary>Raw exchanges</summary><pre>' + escapeHtml(raw) + '</pre></details>' : '';
+  const count = failingFaultSummary(summary);
+  const summaryHtml = count ? '<strong class="fault-count-failing">' + escapeHtml(count[0]) + '</strong>' + escapeHtml(count[1]) :
+    escapeHtml(summary);
   return '<tr><th scope="row">' + escapeHtml(name) + '</th><td class="route">' + escapeHtml(route || '—') +
     '</td><td>' + escapeHtml(model || '—') + (variant ? '<br><span>' + escapeHtml(variant) + '</span>' : '') +
-    '</td><td>' + escapeHtml(summary) + expandable + rawDetails + '</td></tr>';
+    '</td><td>' + summaryHtml + (faults ? reportFaultRows(faults) : '') + expandable + rawDetails + '</td></tr>';
 }
 
 function moduleTable(modules, exchanges) {
@@ -48,17 +63,18 @@ function scanReport(scan) {
       const model = modelKey?.split('/').pop();
       const details = scanRows({ ecus: [{ ...ecu, scenarios: attempts, faults: undefined, faultError: undefined }] }).slice(1);
       let summary = 'Not read';
+      let faultDetails;
       if (module === faultModule && ecu.faults) {
-        summary = ecu.faults.length ? ecu.faults.length + (ecu.faults.length === 1 ? ' fault code' : ' fault codes') :
+        faultDetails = ecu.faultDetails ?? ecu.faults.map(code => ({ label: code, value: 'Status unavailable' }));
+        summary = ecu.faults.length ? faultCodeGroups(faultDetails).summary :
           'No matching DTCs returned';
-        if (ecu.faults.length) details.unshift(...(ecu.faultDetails ?? [{ label: 'Codes', value: ecu.faults.join(', ') }]));
       } else if (module === faultModule && ecu.faultError) {
         summary = 'Read failed';
         details.unshift({ label: 'Fault-code read', value: ecu.faultError });
       }
       modules.push({ name: psaModuleName(model, ecu.name), route,
         model: model ? model + (identified ? '' : ' · unconfirmed') : 'Model unresolved',
-        variant: variant || (identified ? 'Variant unresolved' : ''), summary, details });
+        variant: variant || (identified ? 'Variant unresolved' : ''), summary, details, faultDetails });
     }
     if (!faultModule && (ecu.faults || ecu.faultError)) otherResults.push(scanRows({ ecus: [ecu] })[0]);
   }
@@ -105,9 +121,19 @@ export function psaReportFile(reading) {
     pre { white-space: pre-wrap; overflow-wrap: anywhere; }
     dt { font-weight: 600; }
     dd { margin: 0 0 .45rem; }
+    .fault-characteristic { display: block; font-size: .9em; }
+    .fault-count-failing {
+      display: inline-block;
+      padding: .12em .5em;
+      border: 1px solid #a92329;
+      border-radius: .35rem;
+      color: #fff5f5;
+      background: #a92329;
+    }
     .print-details { display: none; }
     @media (max-width: 35rem) { table { min-width: 34rem; } }
     @media print {
+      .fault-count-failing { color: #a32020; background: transparent; }
       :root, table { background: white; color: black; }
       main { padding: 0; }
       .table-wrap { overflow: visible; }
