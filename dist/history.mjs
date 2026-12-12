@@ -56,6 +56,9 @@ function validScan(scan) {
       typeof ecu.state === 'string' && Object.hasOwn(scanStateLabels, ecu.state) && optionalText(ecu.faultError) &&
       optionalText(ecu.faultModelKey) &&
       (ecu.faultDetails === undefined || validRows(ecu.faultDetails)) &&
+      (ecu.faultReads === undefined || (Array.isArray(ecu.faultReads) && ecu.faultReads.every(read =>
+        read && typeof read.route === 'string' && optionalText(read.modelKey) &&
+        (validRows(read.details) || typeof read.error === 'string')))) &&
       (ecu.scenarios === undefined || (Array.isArray(ecu.scenarios) && ecu.scenarios.every(validScenario))) &&
       (ecu.connectionProfiles === undefined || (ecu.connectionProfiles && typeof ecu.connectionProfiles === 'object' &&
         !Array.isArray(ecu.connectionProfiles) && Object.values(ecu.connectionProfiles).every(validConnectionProfile))) &&
@@ -209,6 +212,13 @@ export function respondingModules(ecu) {
     return { route, modelKey, identified, candidates: [...candidates], variant: identified && variants.size === 1 ? [...variants][0] : undefined,
       variantCheck, attempts };
   });
+}
+
+export function scanFaultRead(ecu, module, moduleCount) {
+  if (ecu.faultReads) return ecu.faultReads.find(read => read.route === module.route);
+  if (ecu.faultModelKey ? ecu.faultModelKey !== module.modelKey : moduleCount !== 1) return;
+  if (ecu.faultError) return { error: ecu.faultError };
+  if (ecu.faults) return { details: ecu.faultDetails ?? ecu.faults.map(code => ({ label: code, value: 'Status unavailable' })) };
 }
 
 export function scanSummary(scan) {

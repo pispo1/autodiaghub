@@ -166,6 +166,7 @@ test('bundles B78 Phase 2 extended selectors without changing the earlier profil
   const expected = [
     ['BPGA', 'BPGA2010', '731/711', '75'],
     ['CDPL', 'CDPL_UDS_HELLA', '730/710', '70'],
+    ['CDPL', 'PLUIE_LUMINOSITE_UDS', '730/710', '70'],
     ['BAAS', 'BAAST', '732/712', '7A'],
     ['ADDGO', 'PADDGO_INERGY', '731/711', '41'],
     ['ESV', 'MOTED_UDS', '730/710', '72'],
@@ -621,7 +622,7 @@ test('identifies the B78 Phase 2 EDC17C60 on the shared CMM probe and reads faul
   }
 });
 
-test('the regular B78 scan isolates the five missing ECUs and BPGA by selector', async () => {
+test('the B78 scan isolates neighboring selectors and reads supported faults per route', async () => {
   const replies = new Map([
     ['730/70', additionalIdentityReply('710', '9813167380', '70')],
     ['730/71', additionalIdentityReply('710', '9816172980', '71')],
@@ -634,6 +635,12 @@ test('the regular B78 scan isolates the five missing ECUs and BPGA by selector',
     if (command.startsWith('ATCEA')) selector = command.slice(5);
     if (command === '22F080') return replies.get(header + '/' + selector);
     if (command === '22D400') return '710 ' + selector + ' 04 62 D4 00 02';
+    if (command === '190209') return {
+      '730/70': '710 70 03 59 02 09',
+      '731/41': '711 41 03 59 02 09',
+      '730/72': '710 71 03 59 02 09\r710 72 10 0B 59 02 09 05 62\r710 72 21 01 09 05 63 02 08',
+      '730/71': '710 71 03 59 02 09',
+    }[header + '/' + selector];
   });
   const ecus = phase2.ecus.filter(ecu => ecu.models.some(link => link.extendedScanAddress));
   const results = new Map();
@@ -646,8 +653,13 @@ test('the regular B78 scan isolates the five missing ECUs and BPGA by selector',
   assert.equal(wipers.modelKeys.length, 2);
   assert.deepEqual(wipers.scenarios.map(attempt => [attempt.extendedAddress, attempt.state, attempt.identity.variant]),
     [['72', 'detected', 'B78_V6'], ['71', 'detected', 'B78_V6']]);
+  assert.deepEqual(wipers.faultReads.map(({ route, details }) => [route, details.map(row => row.label)]),
+    [['730 → 710 · L72', ['P0562-01', 'P0563-02']], ['730 → 710 · L71', []]]);
+  assert.equal(results.get('BAAS').faultReads, undefined);
+  assert.ok(!session.commands.some(command => command.startsWith('14')));
   assert.deepEqual(session.commands.filter(command => !command.startsWith('AT')), [
-    '22F080', '22F080', '22F080', '22F080', '22F080', '22D400', '22F080', '22D400',
+    '22F080', '22F080', '190209', '22F080', '22F080', '190209',
+    '22F080', '22D400', '22F080', '22D400', '190209', '190209',
   ]);
   for (const address of ['75', '70', '7A', '41', '72', '71']) {
     const index = session.commands.indexOf('ATTA' + address);
@@ -695,7 +707,7 @@ test('retrying a wiper variant only probes its selector and preserves the other 
 
 test('regular B78 scan identifies the touchscreen, VCI and COM2008P on their own routes', async () => {
   const session = comparisonAdapter(({ command, header }) => {
-    if (command === '190209') return '642 03 59 02 FF';
+    if (command === '190209') return (header === '743' ? '643' : '642') + ' 03 59 02 FF';
     if (command !== '22F080') return;
     return {
       '742': additionalIdentityReply('642', '9811015677'),
@@ -712,13 +724,41 @@ test('regular B78 scan identifies the touchscreen, VCI and COM2008P on their own
   assert.equal(steering.identity.variant, 'B78_V31');
   assert.equal(steering.scenarios.find(({ requestId }) => requestId === '6C8').identity.variant, 'Q_B78_9');
   assert.equal(results.get('EMF').identity.variant, 'B78_V1');
-  assert.deepEqual(session.commands.filter((command) => !command.startsWith('AT')), ['22F080', '22F080', '190209', '22F080']);
+  assert.deepEqual(results.get('EMF').faults, []);
+  assert.deepEqual(session.commands.filter((command) => !command.startsWith('AT')), ['22F080', '22F080', '190209', '22F080', '190209']);
   const settingsStart = session.commands.indexOf('ATSH6C8');
   assert.deepEqual(session.commands.slice(settingsStart, settingsStart + 13), [
     'ATSH6C8', 'ATCRA628', 'ATFCSH6C8', 'ATFCSM1', 'ATV1',
     'ATTA48', 'ATCEA48', 'ATFCSD48300000', '22F080', 'ATFCSD300000', 'ATCEA', 'ATTAF1', 'ATV0',
   ]);
   assert.equal(session.commands.at(-1), 'ATTP0');
+});
+
+test('a complete unknown part reference keeps a documented selector eligible without claiming a variant', async () => {
+  const ecu = phase2.ecus.find(({ id }) => id === 'CDPL');
+  const session = comparisonAdapter(({ command }) => {
+    if (command === '22F080') return additionalIdentityReply('710', '9999999999', '70');
+    if (command === '190209') return '710 70 10 07 59 02 09 05 62\r710 70 21 01 09';
+  });
+  let result;
+  await scanPsaEcus(session, { ecus: [ecu] }, catalog.models, (_, value) => { result = value; },
+    { project: 'B78', includeFaults: true });
+  assert.equal(result.state, 'detected');
+  assert.equal(result.identity.confidence, 'unmatched');
+  assert.equal(result.identity.variant, undefined);
+  assert.deepEqual(result.faultReads[0].details, [{ label: 'P0562-01', value: 'Test failed, Confirmed · Status $09', failing: true }]);
+  assert.equal(session.commands.at(-1), 'ATTP0');
+});
+
+test('one rain sensor probe identifies the alternate model on the shared B78 selector', async () => {
+  const ecu = phase2.ecus.find(({ id }) => id === 'CDPL');
+  const session = comparisonAdapter(({ command }) =>
+    command === '22F080' ? additionalIdentityReply('710', '9665925480', '70') : undefined);
+  let result;
+  await scanPsaEcus(session, { ecus: [ecu] }, catalog.models, (_, value) => { result = value; }, { project: 'B78' });
+  assert.equal(result.identity.variant, 'PLUIE_LUMINOSITE_B78_V1');
+  assert.equal(ecu.models.find(link => link.key === result.identity.key)?.name, 'PLUIE_LUMINOSITE_UDS');
+  assert.deepEqual(session.commands.filter(command => command === '22F080'), ['22F080']);
 });
 
 test('regular VCI identification requires the correct selector and part reference and handles adapter rejection', async () => {

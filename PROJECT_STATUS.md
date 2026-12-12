@@ -120,6 +120,8 @@ Validation for this change: all four synthetic test suites pass (`node --test`),
 - [x] Verify fault grouping in full scans, single-ECU reads, and batches in simulated mobile Chrome, and verify that the detected list clears counts on disconnect. Synthetic tests cover missing UDS status bits and retaining both groups in HTML and print.
 - [x] Verify documented UDS characteristics in both fault groups in simulated Chrome and in exported HTML, including omission of unspecified subtypes.
 - [x] Verify the red badge for a nonzero failing count in the live ECU list, fault results, and exported HTML.
+- [x] Verify the alternate rain/light sensor reference and fault reads for the five documented B78 Phase 2 modules using synthetic replies. Mobile Chrome checks cover a full scan, separate wiper outcomes, single and batch reads, and no clear commands.
+- [ ] Verify fault reads on the five B78 Phase 2 routes using the physical ELM327 adapter.
 - [x] Export standalone HTML reports from scan results, fault-code batches, and History, with expandable details and a print layout.
 - [x] Verify live and saved HTML downloads, opening the report offline, and printing expandable details in Chrome with simulated BLE.
 - [x] Add searchable ECU parameters, batch reads, readable UDS status flags, and locally saved ECU snapshots.

@@ -1,4 +1,5 @@
-import { failingFaultSummary, faultCharacteristic, faultCodeGroups, faultExchangeText, isReading, psaModuleName, respondingModules, scanRows, scanSummary } from './history.mjs';
+import { failingFaultSummary, faultCharacteristic, faultCodeGroups, faultExchangeText, isReading, psaModuleName, respondingModules,
+  scanFaultRead, scanRows, scanSummary } from './history.mjs';
 
 const htmlEntities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, char => htmlEntities[char]);
@@ -55,28 +56,27 @@ function scanReport(scan) {
       otherResults.push(...scanRows({ ecus: [ecu] }));
       continue;
     }
-    const faultModule = ecu.faultModelKey
-      ? detected.find(module => module.modelKey === ecu.faultModelKey)
-      : detected.length === 1 ? detected[0] : undefined;
+    let hasFaultRead = false;
     for (const module of detected) {
       const { modelKey, route, identified, variant, attempts } = module;
       const model = modelKey?.split('/').pop();
       const details = scanRows({ ecus: [{ ...ecu, scenarios: attempts, faults: undefined, faultError: undefined }] }).slice(1);
       let summary = 'Not read';
-      let faultDetails;
-      if (module === faultModule && ecu.faults) {
-        faultDetails = ecu.faultDetails ?? ecu.faults.map(code => ({ label: code, value: 'Status unavailable' }));
-        summary = ecu.faults.length ? faultCodeGroups(faultDetails).summary :
+      const read = scanFaultRead(ecu, module, detected.length);
+      hasFaultRead ||= Boolean(read);
+      const faultDetails = read?.details;
+      if (faultDetails) {
+        summary = faultDetails.length ? faultCodeGroups(faultDetails).summary :
           'No matching DTCs returned';
-      } else if (module === faultModule && ecu.faultError) {
+      } else if (read?.error) {
         summary = 'Read failed';
-        details.unshift({ label: 'Fault-code read', value: ecu.faultError });
+        details.unshift({ label: 'Fault-code read', value: read.error });
       }
       modules.push({ name: psaModuleName(model, ecu.name), route,
         model: model ? model + (identified ? '' : ' · unconfirmed') : 'Model unresolved',
         variant: variant || (identified ? 'Variant unresolved' : ''), summary, details, faultDetails });
     }
-    if (!faultModule && (ecu.faults || ecu.faultError)) otherResults.push(scanRows({ ecus: [ecu] })[0]);
+    if (!hasFaultRead && (ecu.faults || ecu.faultError)) otherResults.push(scanRows({ ecus: [ecu] })[0]);
   }
   return '<p>' + escapeHtml(scanSummary(scan) + (scan.outcome === 'complete' ? '' : ' · ' + scan.outcome)) + '</p>' +
     (scan.error ? '<p>Scan interrupted · ' + escapeHtml(scan.error) + '</p>' : '') +

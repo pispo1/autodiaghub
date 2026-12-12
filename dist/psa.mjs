@@ -1,4 +1,5 @@
 import { decodeDtc, OBDReplyError, prepareOBD, replyLines, vehicleReplyLines } from './obd.mjs';
+import { respondingModules } from './history.mjs';
 
 import { correlatePsaIdentity, definitionPath, identifiedPsaModelKey, inspectPsaParameter, parameterRows } from './psa-decode.mjs';
 export { decodePsaParameter, formatHex } from './psa-decode.mjs';
@@ -234,7 +235,8 @@ async function configureTarget(session, model) {
 
 async function requestRead(session, model, request) {
   if (!readRequest.test(request)) throw new Error('This request is outside the read-only profile.');
-  return parsePsaResponse(await session.command(request, 4500), request, model.responseId);
+  return parsePsaResponse(await session.command(request, 4500), request, model.responseId,
+    { extendedAddress: model.extendedAddress });
 }
 
 // Session commands are fixed by the bundled protocol/network definition, never caller supplied.
@@ -243,11 +245,13 @@ const kwpSessions = {
   IS: { open: '81', close: '82' },
 };
 export const recordedPsaCommand = Symbol('recorded PSA command');
-export const psaScanRouteVersion = 5;
+export const psaScanRouteVersion = 6;
 
 export function psaModelForRoute(model, link) {
-  if (!link?.extendedScanAddress) return model;
-  return { ...model, extendedAddress: link.extendedScanAddress, identificationOnly: true, readDtcs: false, clearDtcs: false };
+  if (!model || (!model.identificationOnly && !link?.extendedScanAddress)) return model;
+  const faultReadOnIdentificationRoute = link?.faultReadOnIdentificationRoute === true;
+  return { ...model, extendedAddress: link?.extendedScanAddress ?? model.extendedAddress, identificationOnly: true,
+    faultReadOnIdentificationRoute, readDtcs: Boolean(model.readDtcs && faultReadOnIdentificationRoute), clearDtcs: false };
 }
 
 function supportsExtendedSession(model) {
@@ -410,6 +414,7 @@ async function scanPsaOnce(session, variant, models, onResult, {
 
 export async function scanPsaEcus(session, variant, models, onResult, {
   shouldStop = () => false, includeFaults = false, project, scanMode = 'variable',
+  readFaultsByRoute = !session[recordedPsaCommand],
 } = {}) {
   if (scanMode === 'legacy') return scanPsaOnce(session, variant, models, onResult, { shouldStop, includeFaults, project });
   const variableOnly = scanMode === 'variable';
@@ -490,7 +495,8 @@ export async function scanPsaEcus(session, variant, models, onResult, {
                 const reply = { request: model.probe, data: response.data, modelKeys: keys };
                 let identity = correlatePsaIdentity(ecu.models, models, [reply], project);
                 if (model.identificationOnly) {
-                  if (identifiedPsaModelKey(identity) === undefined) {
+                  if (identifiedPsaModelKey(identity) === undefined &&
+                      (!model.faultReadOnIdentificationRoute || !identity.references.length || !readFaultsByRoute)) {
                     attempt.replies.push(reply);
                     attempt.state = 'invalid';
                     attempt.error = 'The reply did not match a documented part reference for this vehicle.';
@@ -498,7 +504,7 @@ export async function scanPsaEcus(session, variant, models, onResult, {
                   }
                   attempt.identity = identity;
                 }
-                accept(reply, true);
+                accept(reply, !model.identificationOnly || identifiedPsaModelKey(identity) !== undefined);
                 const candidate = identifiedPsaModelKey(identity);
                 const evidence = ecu.models.find(({ key }) => key === candidate)?.variantEvidence;
                 if (identity.confidence === 'ambiguous' && evidence && evidence.request !== model.probe &&
@@ -569,11 +575,33 @@ export async function scanPsaEcus(session, variant, models, onResult, {
         return result;
       }
       const result = buildResult();
+      if (includeFaults && readFaultsByRoute && !shouldStop()) {
+        const reads = [];
+        for (const module of respondingModules(result)) {
+          if (shouldStop()) break;
+          const model = psaDtcReadModel(module, result, key => definitions[key], { requireVariant: true });
+          if (!model) continue;
+          const read = { route: module.route, modelKey: module.modelKey };
+          try {
+            read.details = faultRows(await withDtcTarget(counted, model));
+          } catch (error) {
+            read.error = error.message;
+            if (!(error instanceof OBDReplyError)) {
+              reads.push(read);
+              storeScanFaultReads(result, reads);
+              onResult(ecu.id, result);
+              throw error;
+            }
+          }
+          reads.push(read);
+        }
+        storeScanFaultReads(result, reads);
+      }
       const liveKeys = result.modelKeys.filter(key => !definitions[key].identificationOnly);
       const confirmedKey = liveKeys.includes(result.identity?.key) ? result.identity.key : undefined;
       const key = confirmedKey ?? liveKeys[0];
       const model = definitions[key];
-      if (includeFaults && (confirmedKey || (liveKeys.length === 1 && !model.requiresIdentification)) &&
+      if (includeFaults && !readFaultsByRoute && (confirmedKey || (liveKeys.length === 1 && !model.requiresIdentification)) &&
           model?.readDtcs && !shouldStop()) {
         result.faultModelKey = key;
         try {
@@ -588,6 +616,20 @@ export async function scanPsaEcus(session, variant, models, onResult, {
       onResult(ecu.id, result);
     }
   });
+}
+
+function storeScanFaultReads(result, reads) {
+  if (!reads.length) return;
+  result.faultReads = reads;
+  const successful = reads.filter(read => read.details);
+  if (successful.length) {
+    result.faultDetails = successful.flatMap(read => read.details);
+    result.faults = result.faultDetails.map(({ label }) => label);
+  }
+  if (reads.length === 1) {
+    result.faultModelKey = reads[0].modelKey;
+    result.faultError = reads[0].error;
+  }
 }
 
 function extendedAddressSettings(address) {
@@ -756,7 +798,9 @@ function decodeKwpDtcs(data, descriptions) {
 }
 
 function modelDtcServices(model) {
-  if (!model.readDtcs || !Object.hasOwn(dtcServices, model.protocol)) {
+  if (!model.readDtcs || ((model.identificationOnly || model.extendedAddress) &&
+      (!model.faultReadOnIdentificationRoute || model.protocol !== 'UDS' || !model.connectionProfile)) ||
+      !Object.hasOwn(dtcServices, model.protocol)) {
     throw new Error('This model has no supported DTC read.');
   }
   return dtcServices[model.protocol];
@@ -767,17 +811,33 @@ export function sharedPsaDtcModel(models) {
   if (!first) return;
   const signature = model => {
     const profile = model?.connectionProfile;
-    if (!profile || !model.readDtcs || model.identificationOnly || model.extendedAddress ||
+    if (!profile || !model.readDtcs || ((model.identificationOnly || model.extendedAddress) &&
+        (!model.faultReadOnIdentificationRoute || model.protocol !== 'UDS')) ||
         !Object.hasOwn(dtcServices, model.protocol) ||
         !psaScanScenarios(model).some(({ framing, session }) =>
           framing === profile.framing && session === profile.session)) return;
-    return JSON.stringify([model.requestId, model.responseId, model.protocol, model.kwpSession,
-      profile.framing, profile.session, model.services?.includes('3E') === true]);
+    const extendedKeepAlive = profile.session === '1003' && model.services?.includes('3E') === true;
+    return JSON.stringify([model.requestId, model.responseId, model.extendedAddress, model.protocol, model.kwpSession,
+      profile.framing, profile.session, extendedKeepAlive]);
   };
   const expected = signature(first);
   if (expected && models.every(model => signature(model) === expected)) {
     return { ...first, dtcs: {}, clearDtcs: false };
   }
+}
+
+export function psaDtcReadModel({ modelKey, identified, candidates, variant }, result, modelForKey, { requireVariant = false } = {}) {
+  const withProfile = key => {
+    const model = modelForKey(key);
+    return model && { ...model, connectionProfile: result.connectionProfiles?.[key] };
+  };
+  const model = withProfile(modelKey);
+  if (!identified || (model?.requiresIdentification && !variant)) {
+    const possible = candidates.map(withProfile);
+    if (requireVariant && !variant && possible.some(candidate => candidate?.requiresIdentification)) return;
+    return sharedPsaDtcModel(possible);
+  }
+  return model?.readDtcs && model.connectionProfile ? model : undefined;
 }
 
 async function readTargetDtcs(session, model) {
@@ -794,7 +854,12 @@ async function readTargetDtcs(session, model) {
 
 export async function readPsaDtcs(session, model) {
   modelDtcServices(model);
-  return withPsaAdapter(session, () => withTarget(session, model, active => readTargetDtcs(active, model)));
+  return withPsaAdapter(session, () => withDtcTarget(session, model));
+}
+
+function withDtcTarget(session, model) {
+  return withTarget(session, model, active =>
+    withExtendedAddress(active, model.extendedAddress, () => readTargetDtcs(active, model)));
 }
 
 export async function readPsaDtcBatch(session, models, onProgress) {
@@ -805,7 +870,7 @@ export async function readPsaDtcBatch(session, models, onProgress) {
       for (const model of models) {
         if (session.closed) throw new Error('The adapter disconnected.');
         try {
-          const faults = await withTarget(session, model, active => readTargetDtcs(active, model));
+          const faults = await withDtcTarget(session, model);
           results.push({ faults });
         } catch (error) {
           results.push({ error: error.message });
@@ -822,7 +887,9 @@ export async function readPsaDtcBatch(session, models, onProgress) {
 }
 
 export async function clearPsaDtcs(session, model) {
-  if (!model.clearDtcs) throw new Error('This ECU has no documented DTC clear operation.');
+  if (!model.clearDtcs || model.identificationOnly || model.extendedAddress) {
+    throw new Error('This ECU has no documented DTC clear operation.');
+  }
   const { clear } = modelDtcServices(model);
   return withPsaAdapter(session, () => withTarget(session, model, async (active) => {
     await readTargetDtcs(active, model);

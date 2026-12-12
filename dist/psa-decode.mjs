@@ -145,12 +145,15 @@ export function correlatePsaIdentity(links, models, replies, project) {
       const reference = Array.from(part, hex).join('');
       if (references.some(item => item.key === key && item.reference === reference && item.request === request)) continue;
       references.push({ key, reference, request });
+      const candidates = [];
       for (const [variant, details] of Object.entries(model.variants || {})) {
         if (details.cars?.length && !details.cars.includes(project)) continue;
         if (details.parts?.some((partNumber) => partNumber.toUpperCase() === reference)) {
-          matches.push({ key, variant, reference, request });
+          candidates.push({ variant, vehicleMatch: details.cars?.includes(project) === true });
         }
       }
+      const scoped = candidates.filter(candidate => candidate.vehicleMatch);
+      for (const { variant } of scoped.length ? scoped : candidates) matches.push({ key, variant, reference, request });
     }
   }
   const resolved = links.flatMap(({ key, variantEvidence: rule }) => {

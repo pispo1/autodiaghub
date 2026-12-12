@@ -10,12 +10,15 @@ B78_PHASE2_IDENTIFICATION_ROUTES = {
 # B78 FAMILY routes corroborated by the matching PSA-RE UDS model records.
 B78_PHASE2_GPC_ROUTES = {
   'CDPL_UDS_HELLA' => ['730', '710', '70'],
+  'RAIN_LIGHT_UDS' => ['730', '710', '70'],
   'MOTEV_UDS' => ['730', '710', '71'],
   'MOTED_UDS' => ['730', '710', '72'],
   'PADDGO_INERGY' => ['731', '711', '41'],
   'BAAST' => ['732', '712', '7A'],
   'BPGA2010' => ['731', '711', '75'],
 }.freeze
+# These routes have a documented UDS fault read. Keep other live operations restricted.
+B78_PHASE2_RESTRICTED_DTC_MODELS = %w[EMF_DGT_LVDS_BD CDPL_UDS_HELLA RAIN_LIGHT_UDS MOTED_UDS MOTEV_UDS PADDGO_INERGY].freeze
 # The B78-specific EDC17C60 references live in the AEE2004 model record.
 B78_PHASE2_EDC17C60 = 'diag/AEE2004.ev/CMM/EDC17C60'.freeze
 # Hardware reference independently documented for a B78 CIROCCO. See DECISIONS.md.
@@ -241,12 +244,15 @@ def build_variant(root, architectures, models, version, id, label, scan_enabled)
         if definition && definition.values_at(:requestId, :responseId, :protocol, :probe) ==
                          [request_id, response_id, 'UDS', '22F080']
           models[path] = definition
-          link = { name: name, key: path, extendedScanAddress: selector }
+          display_model = name == 'RAIN_LIGHT_UDS' ? 'PLUIE_LUMINOSITE_UDS' : name
+          link = { name: display_model, key: path, extendedScanAddress: selector }
+          link[:faultReadOnIdentificationRoute] = true if definition[:readDtcs] && B78_PHASE2_RESTRICTED_DTC_MODELS.include?(name)
           link[:variantEvidence] = variant_evidence if variant_evidence
           unless model
             link.merge!(scanRouteVersion: 4, nodeRequestId: format('%03X', addresses[0]),
                         nodeResponseId: format('%03X', addresses[1]))
           end
+          link[:scanRouteVersion] = 6 if name == 'RAIN_LIGHT_UDS'
           routes << link
           next
         end
@@ -281,7 +287,9 @@ def build_variant(root, architectures, models, version, id, label, scan_enabled)
         verified = B78_PHASE2_IDENTIFICATION_ROUTES[name]
         next unless reference.values_at(:requestId, :responseId) == verified.values_at(:requestId, :responseId)
 
-        models[path] = reference.merge(verified).merge(scanRouteVersion: 2, identificationOnly: true, readDtcs: false, clearDtcs: false)
+        link[:faultReadOnIdentificationRoute] = true if reference[:readDtcs] && B78_PHASE2_RESTRICTED_DTC_MODELS.include?(name)
+        models[path] = reference.merge(verified).merge(scanRouteVersion: 2, identificationOnly: true,
+          readDtcs: link[:faultReadOnIdentificationRoute] == true, clearDtcs: false)
         routes << link
       end
     end
@@ -289,7 +297,7 @@ def build_variant(root, architectures, models, version, id, label, scan_enabled)
       id: node, name: english(details['name']) || node,
       networks: networks,
       optional: version.fetch('optional_nodes', []).include?(node),
-      modelNames: model_names, models: routes
+      modelNames: (model_names + routes.map { |route| route[:name] }).uniq, models: routes
     }.compact
   end
   {

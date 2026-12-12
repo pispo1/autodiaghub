@@ -1,6 +1,6 @@
 import { isReading, makePsaReading, makePsaScan, makeReading, respondingModules, scanRows, scanSummary } from './history.mjs';
 import { readGeneralOBD } from './modes.mjs';
-import { readPsaDtcs, readPsaParameters, recordedPsaCommand, scanPsaEcus } from './psa.mjs';
+import { faultRows, psaModelForRoute, readPsaDtcs, readPsaParameters, recordedPsaCommand, scanPsaEcus } from './psa.mjs';
 
 const text = (value) => typeof value === 'string';
 const date = (value) => text(value) && Number.isFinite(Date.parse(value));
@@ -119,7 +119,7 @@ async function recoverPsa(recorded, entry, catalog, time, adapter) {
     try {
       await scanPsaEcus(recorded, scanProfile, catalog.models, (id, result) => {
         ecus.push({ id, name: profile.ecus.find((item) => item.id === id).name, ...result });
-      }, { project, includeFaults, scanMode,
+      }, { project, includeFaults, scanMode, readFaultsByRoute: scanRouteVersion >= 6,
         shouldStop: () => recorded.peek() === 'ATD' });
     } catch {
       interrupted = true;
@@ -135,7 +135,7 @@ async function recoverPsa(recorded, entry, catalog, time, adapter) {
 
   const node = profile.ecus.find(({ id }) => id === ecu);
   const link = node?.models.find((candidate) => candidate.key === key);
-  let model = link && catalog.models[key];
+  let model = link && psaModelForRoute(catalog.models[key], link);
   if (!model) return null;
   const framing = entry.exchanges.find(({ request }) => /^ATV[01]$/.test(request))?.request;
   if (framing) model = { ...model, connectionProfile: {
@@ -146,10 +146,9 @@ async function recoverPsa(recorded, entry, catalog, time, adapter) {
   const context = { vehicle, variant: profile.label, variantId: variant, ecu: node.name + ' (' + node.id + ')',
     ...profileMetadata, model: link.name, modelKey: key, protocol: model.protocol, exchanges: entry.exchanges };
   if (entry.name === 'Reading ECU trouble codes') {
-    const faults = await readPsaDtcs(recorded, model);
-    return makePsaReading(context, faults.length ? faults.map((fault) => ({
-      label: fault.code, value: [fault.description, fault.flags?.join(', '), 'Status $' + fault.status].filter(Boolean).join(' · '),
-    })) : [{ label: 'Trouble codes', value: 'No matching DTCs returned' }], time);
+    if (model.identificationOnly) model = { ...model, dtcs: {} };
+    const faults = faultRows(await readPsaDtcs(recorded, model));
+    return makePsaReading(context, faults.length ? faults : [{ label: 'Trouble codes', value: 'No matching DTCs returned' }], time);
   }
   if (entry.name !== 'Reading ECU identification' &&
       !/^Reading (?:\d+ selected|all \d+) (?:parameters|configuration records)$/.test(entry.name)) return null;

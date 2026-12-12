@@ -29,6 +29,7 @@
 
 ### Added
 
+- Added read-only fault-code queries for five B78 Phase 2 modules, plus identification of the alternate rain/light sensor from the shared-route probe.
 - Added general adapter diagnostics and a read-only connection check for a selected OBD-II protocol.
 - Added adapter capability checks and a separate read-only multi-frame CAN reply check under **ELM327 Health and settings**.
 - Added **Selected CAN IDs** for raw frame capture and CSV export from specific CAN IDs, with reusable filters.

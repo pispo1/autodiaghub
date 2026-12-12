@@ -1,11 +1,11 @@
 import { deleteReusablePsaScan, failingFaultSummary, faultCodeGroups, faultExchangeText, latestReusablePsaScan, listReadings, makePsaDtcBatch, makePsaLiveReading, makePsaReading, makePsaScan, rawExchangeFile,
-  psaModuleName, respondingModules, saveReusablePsaScan, scanStateLabels, scanSummary, traceSession, variantCheckStatus } from './history.mjs';
+  psaModuleName, respondingModules, saveReusablePsaScan, scanFaultRead, scanStateLabels, scanSummary, traceSession, variantCheckStatus } from './history.mjs';
 import { psaReportFile } from './psa-report.mjs';
 import { addVehicleProfile, dashboardPreset, deleteVehicleProfile, listVehicleProfiles, readVehicleSelection, renameVehicleProfile, saveDashboardPreset,
   vehicleProfileMetadata, vehicleSelectionKey } from './vehicle-profiles.mjs';
 import { availablePsaParameters, clearPsaDtcs, ecuIdentificationIds, faultRows, formatHex, readPsaDtcBatch,
   readPsaDtcs, readPsaParameters, retryPsaIdentification, scanPsaEcus, psaConnectionLabel, psaIdentificationRetryTarget,
-  psaModelForRoute, psaScanRouteVersion, sharedPsaDtcModel } from './psa.mjs';
+  psaDtcReadModel, psaModelForRoute, psaScanRouteVersion } from './psa.mjs';
 import { correlatePsaIdentity, decodePsaReply, definitionPath, identifiedPsaModelKey, parameterLayout } from './psa-decode.mjs';
 
 const searchText = (value) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -259,6 +259,25 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
       ecu?.referenceModels?.find(({ key }) => key === modelPicker.value);
   }
 
+  function modelForEcu(ecu, key) {
+    const link = ecu.models.find(item => item.key === key);
+    return link && psaModelForRoute(catalog.models[key], link);
+  }
+
+  function currentDtcModel() {
+    const ecu = currentEcu();
+    if (!ecu || !verifiedEcus.has(ecu.id) || !modelPicker.value) return;
+    const result = results.get(ecu.id);
+    if (!result) return;
+    const module = respondingModules(result).find(item =>
+      item.modelKey === modelPicker.value || (!item.identified && item.candidates.includes(modelPicker.value)));
+    if (module) return psaDtcReadModel(module, result, key => modelForEcu(ecu, key));
+  }
+
+  function hasFaultReadRoute(ecu) {
+    return ecu.models.some(({ key }) => modelForEcu(ecu, key)?.readDtcs);
+  }
+
   function currentVehicle() {
     return catalog.vehicles.find(({ code }) => code === vehiclePicker.value);
   }
@@ -300,7 +319,8 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   function parameterReadStatus(ecu, canProbe, verified) {
     if (!ecu) return '';
     const model = currentModel();
-    if (model?.identificationOnly) return 'This route supports ECU identification only.';
+    if (model?.identificationOnly) return model.readDtcs ?
+      'This route supports identification and fault-code reads.' : 'This route supports ECU identification only.';
     if (!canProbe) return 'This ECU has no supported live diagnostic route.';
     if (!connected) return 'Connect the adapter to read parameters.';
     if (!verified) return 'Select ' + retryButton.textContent + ' to check whether live reads are available.';
@@ -345,9 +365,10 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
       !psaIdentificationRetryTarget(currentEcu(), result, modelPicker.value);
     retryIdentificationButton.disabled = !connected || busy || retryIdentificationButton.hidden;
     identifyButton.disabled = !connected || busy || !canRead();
-    dtcButton.disabled = !connected || busy || !canRead() || !currentModel()?.readDtcs;
-    clearButton.disabled = dtcButton.disabled || !dtcsRead || !currentModel()?.clearDtcs;
-    clearButton.hidden = !dtcsRead || !currentModel()?.clearDtcs;
+    const dtcModel = currentDtcModel();
+    dtcButton.disabled = !connected || busy || !dtcModel;
+    clearButton.disabled = dtcButton.disabled || !dtcsRead || !canRead() || !dtcModel?.clearDtcs;
+    clearButton.hidden = !dtcsRead || !canRead() || !dtcModel?.clearDtcs;
     confirmClear.disabled = clearButton.disabled;
     for (const picker of [vehiclePicker, vehicleSearch, ecuPicker, modelPicker, includeFaults]) {
       picker.disabled = busy;
@@ -377,20 +398,16 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
       if (!result && !lastScan?.ids.includes(ecu.id)) continue;
       if (!verifiedEcus.has(ecu.id) || result.state !== 'detected') {
         entries.push({ label: ecu.name, name: ecu.name, route: '', modelName: '',
-          skip: verifiedEcus.has(ecu.id) ? scanStateLabels[result.state] : 'Awaiting ECU verification' });
+          skip: verifiedEcus.has(ecu.id) ? scanStateLabels[result.state] :
+            hasFaultReadRoute(ecu) ? 'Not verified on this connection' : 'No supported fault-code read' });
         continue;
       }
-      const liveModel = key => {
-        const link = ecu.models.find(model => model.key === key);
-        const definition = link && psaModelForRoute(catalog.models[key], link);
-        return definition && { ...definition, connectionProfile: result.connectionProfiles?.[key] };
-      };
-      for (const { modelKey, identified, candidates, variant, route } of respondingModules(result)) {
+      for (const module of respondingModules(result)) {
+        const { modelKey, identified, candidates, variant, route } = module;
         const link = ecu.models.find(({ key }) => key === modelKey);
-        const definition = liveModel(modelKey);
+        const definition = modelForEcu(ecu, modelKey);
         const unconfirmed = !identified || (definition?.requiresIdentification && !variant);
-        const model = unconfirmed ? sharedPsaDtcModel(candidates.map(liveModel)) :
-          definition?.readDtcs && definition.connectionProfile && !definition.identificationOnly ? definition : undefined;
+        const model = psaDtcReadModel(module, result, key => modelForEcu(ecu, key));
         const name = psaModuleName(link?.name, ecu.name);
         const modelName = [link?.name, unconfirmed && 'Model unconfirmed'].filter(Boolean).join(' · ');
         const label = [name, modelName, variant].filter(Boolean).join(' · ');
@@ -407,10 +424,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
       const result = results.get(ecu.id);
       if (verifiedEcus.has(ecu.id)) return false;
       if (result ? result.state !== 'detected' : !lastScan?.ids.includes(ecu.id)) return false;
-      return ecu.models.some(link => {
-        const model = psaModelForRoute(catalog.models[link.key], link);
-        return model?.readDtcs && !model.identificationOnly;
-      });
+      return hasFaultReadRoute(ecu);
     }) || [];
   }
 
@@ -780,14 +794,14 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     const variant = verifiedVariant();
     const available = availablePsaParameters(model, variant);
     const readable = canRead();
-    parameterPicker.reset(available);
-    configPicker.reset(available);
-    identifyButton.hidden = !ecuIdentificationIds(model, variant).length;
-    dtcButton.hidden = !model?.readDtcs;
+    parameterPicker.reset(readable ? available : []);
+    configPicker.reset(readable ? available : []);
+    identifyButton.hidden = !readable || !ecuIdentificationIds(model, variant).length;
+    dtcButton.hidden = !currentDtcModel();
     dtcButton.textContent = 'Read fault codes';
     dtcsRead = false;
     hideConfirmation();
-    element('psa-read').hidden = !readable || (!available.length && !model?.readDtcs);
+    element('psa-read').hidden = !currentDtcModel() && (!readable || !available.length);
     clearResult();
     element('psa-model-sections').hidden = !model;
     captureForm.reset();
@@ -830,7 +844,9 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
   function showFaults(faults, exchanges) {
     const ecu = currentEcu();
     const model = currentModel();
-    const key = faultCountKey(ecu.id, model.requestId + ' → ' + model.responseId);
+    const route = [model.requestId + ' → ' + model.responseId, model.extendedAddress && 'L' + model.extendedAddress]
+      .filter(Boolean).join(' · ');
+    const key = faultCountKey(ecu.id, route);
     const rows = faultRows(faults);
     const { summary: count } = faultCodeGroups(rows);
     liveFaultCounts.set(key, count);
@@ -970,7 +986,8 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
       rows.push({ label: 'Negative response code', value: '$' + result.rejected.toString(16).toUpperCase().padStart(2, '0') });
     }
     if (link?.nodeRequestId) rows.push({ label: 'Node table CAN IDs', value: '$' + link.nodeRequestId + ' → $' + link.nodeResponseId });
-    if (model?.identificationOnly) rows.push({ label: 'Availability', value: 'Scan identification only' });
+    if (model?.identificationOnly) rows.push({ label: 'Availability',
+      value: model.readDtcs ? 'Identification and fault-code reads' : 'Scan identification only' });
     else if (link?.nodeRequestId) rows.push({ label: 'Availability', value: 'Offline definition · CAN addresses conflict' });
     renderValues(element('psa-identification'), rows);
     renderValues(element('psa-references'), referenceRows.get(modelPicker.value));
@@ -1010,7 +1027,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     modelPicker.add(new Option('Choose an ECU definition', ''));
     for (const model of eligible) {
       const definition = psaModelForRoute(catalog.models[model.key], model);
-      const label = definition.identificationOnly ? 'Scan identification only' :
+      const label = definition.identificationOnly ? (definition.readDtcs ? 'Identification and faults' : 'Scan identification only') :
         model.nodeRequestId ? 'Offline definition' : definition.protocol;
       modelPicker.add(new Option(model.name + ' · ' + label, model.key));
     }
@@ -1106,10 +1123,10 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     for (const { key } of ecu.models) referenceRows.delete(key);
     results.set(ecu.id, { ...result, lastSeen: Date.now() });
     verifiedEcus.add(ecu.id);
-    if (result.faultDetails) {
-      const modules = respondingModules(result);
-      const target = modules.find(module => module.modelKey === result.faultModelKey);
-      if (target) liveFaultCounts.set(faultCountKey(ecu.id, target.route), faultCodeGroups(result.faultDetails).summary);
+    const detected = respondingModules(result);
+    for (const module of detected) {
+      const read = scanFaultRead(result, module, detected.length);
+      if (read?.details) liveFaultCounts.set(faultCountKey(ecu.id, module.route), faultCodeGroups(read.details).summary);
     }
     catalogRows.get(ecu.id).textContent = currentStatus(ecu);
     if (result.state === 'detected' || result.state === 'rejected') reportVehicleReply();
@@ -1605,7 +1622,7 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
 
   dtcButton.addEventListener('click', () => {
     if (dtcButton.disabled) return;
-    const model = currentModel();
+    const model = currentDtcModel();
     dtcsRead = false;
     hideConfirmation();
     runOperation('psa-read-status', 'Reading ECU trouble codes…', async (session) => {
@@ -1637,22 +1654,29 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     container.replaceChildren();
     let codes = 0;
     let read = 0;
-    for (const { id, name, faults, faultDetails, faultError, faultModelKey } of detected) {
-      const link = selectedVariant.ecus.find(ecu => ecu.id === id)?.models.find(({ key }) => key === faultModelKey);
-      const label = psaModuleName(link?.name, name);
-      if (faults) {
-        read++;
-        codes += faults.length;
+    let total = 0;
+    for (const ecu of detected) {
+      const modules = respondingModules(ecu);
+      const links = selectedVariant.ecus.find(item => item.id === ecu.id)?.models || [];
+      for (const module of modules) {
+        total++;
+        const link = links.find(({ key }) => key === module.modelKey);
+        const label = psaModuleName(link?.name, ecu.name) + (modules.length > 1 ? ' · ' + module.route : '');
+        const result = scanFaultRead(ecu, module, modules.length);
+        const details = result?.details || [];
+        if (result?.details) {
+          read++;
+          codes += details.length;
+        }
+        const summary = result?.error ? 'Read failed · ' + result.error :
+          !result ? 'Skipped · No fault-code read recorded during the scan' :
+          !details.length ? 'No matching DTCs returned' : faultCodeGroups(details).summary;
+        const group = container.appendChild(document.createElement('div'));
+        renderValues(group.appendChild(document.createElement('dl')), [{ label, value: summary }]);
+        appendFaultRows(group, details);
       }
-      const details = faultDetails ?? (faults || []).map(code => ({ label: code, value: 'Status unavailable' }));
-      const summary = faultError ? 'Read failed · ' + faultError :
-        !faults ? 'Skipped · No fault-code read recorded during the scan' :
-        !faults.length ? 'No matching DTCs returned' : faultCodeGroups(details).summary;
-      const group = container.appendChild(document.createElement('div'));
-      renderValues(group.appendChild(document.createElement('dl')), [{ label, value: summary }]);
-      appendFaultRows(group, details);
     }
-    status('psa-scan-fault-status', read + ' of ' + detected.length + ' detected ECU groups read successfully' +
+    status('psa-scan-fault-status', read + ' of ' + total + ' detected modules read successfully' +
       (read ? ' · ' + codes + (codes === 1 ? ' fault code' : ' fault codes') : ' · No fault-code reads succeeded'));
     container.hidden = !detected.length;
     scanFaults.hidden = false;
