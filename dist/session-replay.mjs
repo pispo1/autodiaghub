@@ -104,8 +104,11 @@ async function recoverPsa(recorded, entry, catalog, time, adapter) {
     const project = car.source.split('/').pop().replace(/\.yml$/, '');
     const scanRouteVersion = entry.context.scanRouteVersion ?? 1;
     const scanProfile = { ...profile, ecus: profile.ecus.map(ecu => ({
-      ...ecu, models: ecu.models.filter(link =>
-        (link.scanRouteVersion ?? catalog.models[link.key].scanRouteVersion ?? 1) <= scanRouteVersion)
+      ...ecu, models: ecu.models.flatMap(link => {
+        const introduced = link.scanRouteVersion ?? catalog.models[link.key].scanRouteVersion ?? 1;
+        if (introduced <= scanRouteVersion) return [link];
+        return link.previousNormalAddress ? [{ name: link.name, key: link.key }] : [];
+      })
         .map(link => scanRouteVersion >= 5 ? link : { ...link, variantEvidence: undefined,
           extendedScanAddress: scanRouteVersion >= 4 ? link.extendedScanAddress : undefined }),
     })) };

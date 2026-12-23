@@ -29,6 +29,7 @@
 
 ### Added
 
+- Added B0 diesel engine scanning for the Citroën C1, Peugeot 107, and Toyota Aygo, and expanded C4 II B7 scan coverage to 38 ECU groups.
 - Expanded read-only live scan coverage to 59 PSA-RE vehicle variants. The vehicle picker shows how many ECU groups are covered, and the Scan tab explains when a scan is unavailable.
 - Enabled live scanning for 28 documented ECU groups in the Citroën C4 II B7 profile.
 - Added read-only fault-code queries for five B78 Phase 2 modules, plus identification of the alternate rain/light sensor from the shared-route probe.

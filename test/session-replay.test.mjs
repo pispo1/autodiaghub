@@ -101,6 +101,20 @@ test('preserves operation boundaries, raw errors, and snapshots stored by newer 
     /invalid operation boundaries/);
 });
 
+test('replays a B7 scan recorded before the BPGA selector and expanded routes', async () => {
+  const [profile] = catalog.vehicles.find(({ code }) => code === 'B7').variants;
+  const previous = { ...profile, ecus: profile.ecus.map(ecu => ({
+    ...ecu, models: ecu.id === 'BPGA' ? [{ name: 'BPGA2010', key: 'diag/AEE2010.full/BPGA/BPGA2010' }] :
+      ecu.models.filter(({ scanRouteVersion }) => scanRouteVersion !== 8),
+  })) };
+  const scan = fixture('Scanning ECUs', {}, { vehicle: 'B7', variant: 'all', scanMode: 'variable', scanRouteVersion: 7 });
+  await scanPsaEcus(scan.session, previous, catalog.models, () => {}, { project: 'B7' });
+  const recovered = await recoverReplayReading(scan.entry, catalog, 'Test adapter');
+  assert.equal(recovered.outcome, 'complete');
+  assert.equal(recovered.total, 28);
+  assert.equal(recovered.ecus.find(({ id }) => id === 'BPGA').scenarios[0].extendedAddress, undefined);
+});
+
 test('replays comparison outcomes and parameter reads with a recovered variable extended profile', async () => {
   const model = { protocol: 'UDS', requestId: '75D', responseId: '65D', probe: '22F080',
     services: ['10', '22'], sessions: { '01': 'Default', '03': 'Extended' },

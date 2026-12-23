@@ -47,7 +47,7 @@ Use the **Vehicle** subtab for saved profiles and connector guidance, **Scan** f
 4. Tap **Save ECU snapshot** to keep the results with the vehicle, variant, and ECU model. Find them offline under **Saved readings → PSA ECU snapshots**.
 5. After a successful DTC read, select **Clear ECU DTCs** where the selected vehicle profile and ECU support clearing. The confirmation names the ECU and explains which data may be erased. The app sends one clear request and rereads that ECU to report the result.
 
-Live scans cover 59 of the 155 bundled variants across 36 vehicle groups. The scanner uses documented 11-bit CAN routes at 500 kbit/s. Additional profiles support discovery and documented reads. Physical adapter and vehicle testing is pending for those profiles.
+Live scans cover 60 of the 155 bundled variants across 37 vehicle groups. The scanner uses documented 11-bit CAN routes at 500 kbit/s. C1, 107, and Aygo models in the B0 profile currently have coverage for one ECU group, the SID805 diesel engine. The C4 II B7 profile covers 38 groups. Physical adapter and vehicle testing is pending for the additional routes.
 
 For B78 PSA scans, use CAN-DIAG on vehicle pins **3** (CAN High) and **8** (CAN Low). The tested B78 Phase 2 scan reached all 21 responding diagnostic addresses on that pair.
 

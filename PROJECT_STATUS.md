@@ -115,6 +115,8 @@ Validation for this change: all four synthetic test suites pass (`node --test`),
 - [x] Include all 155 variants from the pinned PSA-RE vehicle catalog and label live scan coverage in the offline picker.
 - [x] Enable documented scan routes for 59 variants across 36 vehicle groups. Verify all covered groups are checked with synthetic no-reply responses and that the scan restores adapter settings. Chrome with simulated serial checked all 27 covered Berlingo K9 groups, displayed the BSI responder, and displayed both catalog-only explanations.
 - [ ] Confirm connector wiring and representative live ECU responses on the newly enabled vehicle profiles.
+- [x] Verify the B0 diesel identification dialogue and the separate B7 sensor and display selectors using synthetic replies. Chrome with simulated serial completed the B0 scan and displayed SID805. A full synthetic B7 scan covers 38 ECU groups and restores adapter settings. An older synthetic B7 trace still replays with 28 groups.
+- [ ] Verify the B0 diesel route and expanded B7 routes with the target adapters on the corresponding vehicles.
 - [x] Implement ECU scanning for documented diagnostic routes, parameter reads, and active or confirmed UDS DTC reads.
 - [x] Read fault codes from selected verified modules and save the combined result. Synthetic tests cover mixed UDS and KWP replies, empty lists, individual errors, and a session restoration failure.
 - [x] Verify batch module selection, per-module outcomes, saving to History, and trace snapshots in Chrome with simulated BLE and serial adapters.

@@ -129,7 +129,7 @@ test('raw UDS fault clearing uses the manual CAN route and brackets a single cle
 
 test('bundles live scan profiles and their documented ECU routes from a pinned revision', () => {
   assert.match(catalog.revision, /^[a-f0-9]{40}$/);
-  assert.equal(catalog.vehicles.filter(({ variants }) => variants.some(({ scanAvailable }) => scanAvailable)).length, 36);
+  assert.equal(catalog.vehicles.filter(({ variants }) => variants.some(({ scanAvailable }) => scanAvailable)).length, 37);
   assert.deepEqual(picasso2.variants.map(({ id }) => id), ['phase1', 'phase1_eco', 'phase2']);
   for (const variant of catalog.vehicles.flatMap(({ variants }) => variants).filter(({ scanAvailable }) => scanAvailable)) {
     assert.ok(variant.ecus.some(({ models }) => models.length), variant.id);
@@ -158,9 +158,9 @@ test('bundles every pinned PSA-RE vehicle and explains unavailable scans', () =>
   assert.equal(new Set(catalog.vehicles.map(({ code }) => code)).size, catalog.vehicles.length);
   const variants = catalog.vehicles.flatMap(({ variants }) => variants);
   assert.equal(variants.length, 155);
-  assert.equal(variants.filter(({ scanAvailable }) => scanAvailable).length, 59);
+  assert.equal(variants.filter(({ scanAvailable }) => scanAvailable).length, 60);
   assert.equal(variants.filter(({ scanUnavailableReason }) => scanUnavailableReason === 'no-routes').length, 19);
-  assert.equal(variants.filter(({ scanUnavailableReason }) => scanUnavailableReason === 'unsupported-network').length, 77);
+  assert.equal(variants.filter(({ scanUnavailableReason }) => scanUnavailableReason === 'unsupported-network').length, 76);
   assert.ok(variants.filter(({ scanAvailable }) => !scanAvailable).every(({ ecus }) =>
     ecus.every(({ models }) => models.length === 0)));
   const berlingo = catalog.vehicles.find(({ code }) => code === 'K9');
@@ -504,6 +504,10 @@ test('bundled KWP session profiles follow each vehicle network', () => {
     for (const link of ecu.models) {
       const model = psaModelForRoute(catalog.models[link.key], link);
       if (model.protocol === 'KWP-PSA2000') {
+        if (link.scanRouteVersion === 8) {
+          assert.ok(['IS', 'HAB'].includes(link.kwpSession));
+          continue;
+        }
         assert.equal(model.kwpSession, ecu.networks.length === 1 && ecu.networks[0] === 'HS' ? 'IS' : 'HAB');
       }
     }
@@ -593,16 +597,47 @@ test('the C4 II B7 live scan checks its documented socket routes with read-only 
   ]));
   const results = new Map();
   await scanPsaEcus(session, variant, catalog.models, (id, result) => results.set(id, result), { project: c4.code });
-  assert.equal(results.size, 28);
+  assert.equal(results.size, 38);
   assert.equal(results.get('BSI').state, 'detected');
   assert.equal(results.get('FSE').state, 'detected');
   assert.equal(results.get('ABS').state, 'no-reply');
-  assert.equal(results.has('CDPL'), false);
+  assert.equal(results.get('CDPL').state, 'no-reply');
   const parkingBrakeStart = session.commands.indexOf('ATSH6B3');
   assert.deepEqual(session.commands.slice(parkingBrakeStart).filter(command => !command.startsWith('AT')).slice(0, 3),
     ['81', '21FE', '82']);
   assert.ok(session.commands.every(command => /^(?:AT.*|21[0-9A-F]{2}|22[0-9A-F]{4}|100[13]|10C0|1081|8[12])$/.test(command)));
   assert.equal(session.commands.at(-1), 'ATTP0');
+});
+
+test('the C1/107/Aygo B0 scan uses only the documented diesel ECU route', async () => {
+  const [variant] = catalog.vehicles.find(({ code }) => code === 'B0').variants;
+  const session = adapter(new Map([
+    ['6A8/81', '688 03 C1 00 00'], ['6A8/82', '688 01 C2'],
+    ['6A8/2180', identityCanFrames('688', ['61', '80', '96', '52', '56', '54', '80', ...Array(12).fill('00')])],
+  ]));
+  const results = new Map();
+  await scanPsaEcus(session, variant, catalog.models, (id, result) => results.set(id, result), { project: 'B0' });
+  assert.deepEqual([...results.keys()], ['CMM']);
+  assert.equal(results.get('CMM').identity.variant, 'B0_1');
+  assert.deepEqual(session.commands.filter(command => !command.startsWith('AT')), ['81', '2180', '82']);
+  assert.match(diagnosticPinout('B0', variant).text, /pins 6 .* 14 /);
+});
+
+test('B7 rain sensor and seatbelt display use separate selectors on the same CAN pair', async () => {
+  const [variant] = c4.variants;
+  const ecus = variant.ecus.filter(({ id }) => ['CDPL', 'TNB', 'BPGA'].includes(id));
+  let selector;
+  const session = comparisonAdapter(({ command }) => {
+    if (command.startsWith('ATCEA')) selector = command.slice(5);
+    if (command === '22F080' && selector === '70') return additionalIdentityReply('710', '9665925480', '70');
+    if (command === '22F080' && selector === '73') return additionalIdentityReply('710', '9665778780', '73');
+  });
+  const results = new Map();
+  await scanPsaEcus(session, { ecus }, catalog.models, (id, result) => results.set(id, result), { project: 'B7' });
+  assert.equal(results.get('CDPL').identity.variant, 'PLUIE_LUMINOSITE_B71_V1');
+  assert.equal(results.get('TNB').identity.variant, 'B7_V1');
+  assert.equal(results.get('BPGA').scenarios[0].extendedAddress, '75');
+  assert.ok(session.commands.includes('ATCEA75'));
 });
 
 test('B78 BSI uses the secondary hardware reference already in its identification reply', async () => {

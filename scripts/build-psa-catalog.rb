@@ -24,6 +24,28 @@ B78_PHASE2_EDC17C60 = 'diag/AEE2004.ev/CMM/EDC17C60'.freeze
 # Hardware reference independently documented for a B78 CIROCCO. See DECISIONS.md.
 B78_PHASE2_CIROCCO_REFERENCE = '9813590280'.freeze
 
+# Additional socket routes matched to the exact vehicle and PSA-RE model.
+# Each row gives the source, CAN pair and either a KWP dialogue or a UDS selector.
+ADDITIONAL_SCAN_ROUTES = {
+  ['B0', 'all'] => {
+    'CMM' => [['TOYOTA.full', 'HDI_SID805', '6A8', '688', 'IS', 'HS.IS']]
+  },
+  ['B7', 'all'] => {
+    'ADDGO' => [['AEE2004.ev', 'PADDGO_E5', '6C1', '601', 'HAB'],
+                ['AEE2004.ev', 'PADDGO_TI_E6', '6C1', '601', 'HAB']],
+    'AFS' => [['AEE2010.full', 'BEMP', '6B7', '697', 'IS'], ['AEE2010.full', 'LADCT', '6B7', '697', 'IS']],
+    'BDM_C' => [['AEE2004.full', 'BDMC', '76E', '66E', 'HAB']],
+    'BPGA' => [['AEE2010.full', 'BPGA2010', '731', '711', '75']],
+    'BSTL' => [['AEE2004.full', 'AFIL', '762', '662', 'HAB']],
+    'CDPL' => [['AEE2010.full', 'RAIN_LIGHT_UDS', '730', '710', '70']],
+    'DAE' => [['AEE2004.full', 'GEP', '6B5', '695', 'IS']],
+    'DSG' => [['AEE2004.ev', 'DSG_UDS', '6AF', '68F']],
+    'IDVR' => [['AEE2004.ev', 'IDVR', '763', '663', 'HAB']],
+    'MAE' => [['AEE2004.full', 'MAE', '75E', '65E', 'HAB']],
+    'TNB' => [['AEE2010.ev', 'TNB_2010', '730', '710', '73']]
+  }
+}.freeze
+
 # DSD RECO/MNEMORECO discriminators, with payload offsets checked against the pinned PSA-RE layouts.
 B78_PHASE2_WIPER_EVIDENCE = {
   request: '22D400', bits: '1.7-1.0',
@@ -98,7 +120,7 @@ def fields_for(data)
   end.compact
 end
 
-def model_for(directory, source, addresses)
+def model_for(directory, source, addresses, bus: nil)
   definition = load_yaml(File.join(directory, 'ecu.yml'))
   return unless definition.is_a?(Hash) && definition['addressing'].is_a?(Array) && definition['services'].is_a?(Array)
 
@@ -107,7 +129,7 @@ def model_for(directory, source, addresses)
   targets = definition.fetch('addressing', []).select do |address|
     expected = address['protocol'] == 'UDS' ? /\A22[0-9A-F]{4}\z/ : /\A21[0-9A-F]{2}\z/
     %w[UDS KWP-PSA2000 KWP2000].include?(address['protocol']) &&
-      address['transport'] == 'can-tp' && !address['bus'] &&
+      address['transport'] == 'can-tp' && address['bus'] == bus &&
       address.values_at('request_id', 'response_id').all? { |id| id.is_a?(Integer) && id.between?(0x100, 0x7ff) } &&
       probe.match?(expected) && probe != '22F190' && services.include?(probe[0, 2].to_i(16))
   end
@@ -202,7 +224,7 @@ def resolve_model(root, chain, node, name)
   File.dirname(siblings.first).delete_prefix(File.join(root, '')) if siblings.length == 1
 end
 
-def build_variant(root, architectures, models, definitions, version, id, label, established_profile: false)
+def build_variant(root, architectures, models, definitions, project, version, id, label, established_profile: false)
   architecture = version.fetch('architecture')
   chain = architecture_chain(architectures, architecture)
   bus = chain.lazy.map do |entry|
@@ -225,8 +247,26 @@ def build_variant(root, architectures, models, definitions, version, id, label, 
     addresses = details.fetch('diag', {}).values_at('request_id', 'response_id')
     networks = network_nodes.keys.select { |network| network_nodes[network].include?(node) }
     model_names = model_names_by_node.fetch(node, [])
+    additional = ADDITIONAL_SCAN_ROUTES.fetch([project, id], {}).fetch(node, []).to_h { |entry| [entry[1], entry] }
     routes = []
     model_names.each do |name|
+      if additional.key?(name)
+        source_architecture, _, request, response, mode, source_bus = additional.fetch(name)
+        path = "diag/#{source_architecture}/#{node}/#{name}"
+        directory = File.join(root, path)
+        parts = load_yaml(File.join(directory, 'ecu.yml'))
+        definition = model_for(directory, path, [request.to_i(16), response.to_i(16)], bus: source_bus)
+        kwp = %w[IS HAB].include?(mode)
+        unless definition && Array(parts['cars']).include?(project) && definition[:protocol] == (kwp ? 'KWP-PSA2000' : 'UDS')
+          abort "Unverified supplementary scan route for #{project}/#{node}/#{name}"
+        end
+        models[path] ||= definition
+        link = { name: name, key: path, scanRouteVersion: 8, clearDtcs: false, requiresIdentification: true }
+        link[kwp ? :kwpSession : :extendedScanAddress] = mode if mode
+        link[:previousNormalAddress] = true if project == 'B7' && node == 'BPGA'
+        routes << link
+        next
+      end
       next unless scan_enabled && !networks.empty? &&
                   addresses.all? { |address| address.is_a?(Integer) && address.between?(0x100, 0x7ff) }
 
@@ -367,7 +407,7 @@ vehicles = vehicle_files.flat_map do |file|
       code: code, name: name, aliases: aliases.values.flatten.map { |alias_name| display_vehicle(alias_name) }.uniq,
       projectCodes: aliases.keys, source: source,
       variants: scan_variants.map do |id, label|
-        build_variant(root, architectures, models, definitions, variants.delete(id), id, label, established_profile: true)
+        build_variant(root, architectures, models, definitions, project, variants.delete(id), id, label, established_profile: true)
       end
     }
     codes = codes.reject { |key, _| key == code } if project == 'B5'
@@ -377,7 +417,7 @@ vehicles = vehicle_files.flat_map do |file|
     entries << {
       code: project, name: names.first, aliases: names, projectCodes: codes.keys, source: source,
       variants: variants.map do |id, version|
-        build_variant(root, architectures, models, definitions, version, id, display_variant(id))
+        build_variant(root, architectures, models, definitions, project, version, id, display_variant(id))
       end
     }
   end

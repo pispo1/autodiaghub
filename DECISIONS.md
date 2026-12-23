@@ -32,13 +32,15 @@ Stethos inspired the project and documents a Bluefy-to-BLE adapter workflow that
 
 ## D-005. Use PSA-RE as the PSA message reference
 
-**Status** · Full PSA-RE vehicle catalog bundled. Live scan routes cover 59 variants across 36 vehicle groups. Hardware validation is pending for the additional profiles.
+**Status** · Full PSA-RE vehicle catalog bundled. Live scan routes cover 60 variants across 37 vehicle groups. Hardware validation is pending for the additional profiles.
 
 Use pinned PSA-RE data for vehicle and ECU browsing offline. Enable live scans for profiles with bundled diagnostic routes. Scans use documented identification requests. [Pinned PSA-RE revision](https://github.com/prototux/PSA-RE/tree/67f7581e7622410efdbb29c7eda3b86982b9b450)
 
 Derive live scan coverage from the catalog for variants with a compatible 500 kbit/s CAN architecture, explicit ECU model assignments, and matching diagnostic socket addresses. The picker shows coverage within the variant’s inventory. Newly enabled routes support discovery and documented reads. Profile-specific route overrides and the permission to clear faults remain scoped to the established profiles. [Pinned architecture definitions](https://github.com/prototux/PSA-RE/blob/67f7581e7622410efdbb29c7eda3b86982b9b450/architectures.yml)
 
 Enable the C4 II B7 profile using its AEE2010.full network membership and the documented socket routes that match its listed ECU models. This provides 28 probeable groups within the shared B7 inventory. Vehicle pinout guidance is based on the architecture pending a B7 vehicle check. [Pinned B7 profile](https://github.com/prototux/PSA-RE/blob/67f7581e7622410efdbb29c7eda3b86982b9b450/cars/B7.yml)
+
+Extend B7 coverage to 38 groups with vehicle-specific routes, including separate selectors for the rain sensor, seatbelt and door warning display, and power supply protection module. Enable the B0 SID805 diesel ECU on its documented CAN IS pair and keep the vehicle profile available for offline browsing. The new routes enable discovery and supported reads, with physical reachability pending. [Pinned B0 engine definition](https://github.com/prototux/PSA-RE/blob/67f7581e7622410efdbb29c7eda3b86982b9b450/diag/TOYOTA.full/CMM/HDI_SID805/ecu.yml)
 
 Bundle offline definitions for the six B78 Phase 2 responders with conflicting CAN IDs. The DiagBox report identifies the modules but omits their CAN headers. Keep both documented pairs visible and use a raw trace or a verified vehicle read to resolve the live routes.
 

@@ -86,6 +86,12 @@ export function renderPsaExplanations(container, explanations = [], renderValues
 
 export function diagnosticPinout(vehicleCode, { id, architecture }) {
   const psaCan = 'PSA diagnostic CAN uses vehicle pin 3 (CAN High) and pin 8 (CAN Low).';
+  if (vehicleCode === 'B0') {
+    return {
+      text: 'The B0 diesel engine scan uses the diagnostic CAN pair on pins 6 (CAN High) and 14 (CAN Low). Confirm the wiring for your vehicle.',
+      source: 'https://jdmfsm.info/Auto/Japan/Toyota/Aygo/AB10%20Aygo%20%282005-2014%29/2005-2012%20Aygo%20KGB10%20WNB10%20Wiring%20Diagram%20Europe%20%28EM05J4E%29/ewd/contents/overall/pdf/3.pdf',
+    };
+  }
   if (vehicleCode === 'B78') {
     let text = 'For PSA ECU scans, use an adapter or cable wired to vehicle pin 3 (CAN-DIAG High) and pin 8 (CAN-DIAG Low).';
     if (id === 'phase2') text += ' All 21 responding diagnostic addresses in the tested B78 Phase 2 scan were reached on this pair.';
