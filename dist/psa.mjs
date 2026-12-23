@@ -245,9 +245,11 @@ const kwpSessions = {
   IS: { open: '81', close: '82' },
 };
 export const recordedPsaCommand = Symbol('recorded PSA command');
-export const psaScanRouteVersion = 6;
+export const psaScanRouteVersion = 7;
 
 export function psaModelForRoute(model, link) {
+  if (model && link?.clearDtcs === false) model = { ...model, clearDtcs: false };
+  if (model && link?.kwpSession) model = { ...model, kwpSession: link.kwpSession };
   if (!model || (!model.identificationOnly && !link?.extendedScanAddress)) return model;
   const faultReadOnIdentificationRoute = link?.faultReadOnIdentificationRoute === true;
   return { ...model, extendedAddress: link?.extendedScanAddress ?? model.extendedAddress, identificationOnly: true,

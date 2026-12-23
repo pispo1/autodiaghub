@@ -29,6 +29,8 @@
 
 ### Added
 
+- Expanded read-only live scan coverage to 59 PSA-RE vehicle variants. The vehicle picker shows how many ECU groups are covered, and the Scan tab explains when a scan is unavailable.
+- Enabled live scanning for 28 documented ECU groups in the Citroën C4 II B7 profile.
 - Added read-only fault-code queries for five B78 Phase 2 modules, plus identification of the alternate rain/light sensor from the shared-route probe.
 - Added general adapter diagnostics and a read-only connection check for a selected OBD-II protocol.
 - Added adapter capability checks and a separate read-only multi-frame CAN reply check under **ELM327 Health and settings**.

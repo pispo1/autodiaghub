@@ -110,7 +110,11 @@ Validation for this change: all four synthetic test suites pass (`node --test`),
 - [x] Verify unsaved scan reuse after an offline Chrome reload, variant isolation, one-ECU verification, full rescans, and clearing the reusable list with simulated BLE and serial adapters.
 - [x] Show diagnostic connector guidance by vehicle or architecture and remove cross-pin comparisons.
 - [x] Bundle four C4 Picasso profiles and their matched diagnostic definitions from a pinned PSA-RE revision.
+- [x] Enable the C4 II B7 scan and verify 28 probeable groups, synthetic UDS and KWP responders, unprobed inventory entries, and adapter restoration. Chrome with simulated serial verified that the Scan button becomes available on connection and reports both responders.
+- [ ] Confirm C4 II B7 connector wiring and live ECU reachability with the target ELM327 adapter.
 - [x] Include all 155 variants from the pinned PSA-RE vehicle catalog and label live scan coverage in the offline picker.
+- [x] Enable documented scan routes for 59 variants across 36 vehicle groups. Verify all covered groups are checked with synthetic no-reply responses and that the scan restores adapter settings. Chrome with simulated serial checked all 27 covered Berlingo K9 groups, displayed the BSI responder, and displayed both catalog-only explanations.
+- [ ] Confirm connector wiring and representative live ECU responses on the newly enabled vehicle profiles.
 - [x] Implement ECU scanning for documented diagnostic routes, parameter reads, and active or confirmed UDS DTC reads.
 - [x] Read fault codes from selected verified modules and save the combined result. Synthetic tests cover mixed UDS and KWP replies, empty lists, individual errors, and a session restoration failure.
 - [x] Verify batch module selection, per-module outcomes, saving to History, and trace snapshots in Chrome with simulated BLE and serial adapters.

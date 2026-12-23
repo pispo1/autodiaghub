@@ -1202,12 +1202,18 @@ export function mountPsaView({ element, status, renderValues, runOperation, pers
     element('psa-ecu-selection').hidden = !hasInventory;
     element('psa-empty-catalog').hidden = hasInventory;
     element('psa-scan-options').hidden = !selectedVariant.scanAvailable;
-    element('psa-scan-unavailable').hidden = selectedVariant.scanAvailable;
+    const scanUnavailable = element('psa-scan-unavailable');
+    scanUnavailable.hidden = selectedVariant.scanAvailable;
+    scanUnavailable.textContent = selectedVariant.scanUnavailableReason === 'no-routes' ?
+      'The catalog has no matching diagnostic socket routes for this variant.' :
+      'This variant has no documented network supported by the live scanner. The scanner uses 11-bit CAN at 500 kbit/s.';
     const architecture = selectedVariant.architecture === 'none' ?
       'Architecture unavailable' : selectedVariant.architecture;
+    const scannable = selectedVariant.ecus.filter(({ models }) => models.length).length;
     element('psa-profile').textContent = [activeProfile?.name || vehicle.name.split(' / ')[0], selectedVariant.label].join(' · ');
     element('psa-variant-context').textContent = [architecture, selectedVariant.years,
-      selectedVariant.scanAvailable ? 'Scan available' : 'Catalog only'].filter(Boolean).join(' · ');
+      selectedVariant.scanAvailable ? 'Scan available · ' + scannable + ' of ' + selectedVariant.ecus.length + ' ECU groups covered' :
+        'Catalog only'].filter(Boolean).join(' · ');
     element('psa-vehicle-data').hidden = false;
     reset();
   }

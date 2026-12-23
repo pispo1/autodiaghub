@@ -3,11 +3,13 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   clearPsaDtcs, decodePsaDtcs, decodePsaParameter, ecuIdentificationIds, parsePsaResponse,
-  readPsaDtcBatch, readPsaDtcs, readPsaParameters, retryPsaIdentification, runCanCommandBatch, scanPsaEcus, sharedPsaDtcModel,
+  psaModelForRoute, readPsaDtcBatch, readPsaDtcs, readPsaParameters, retryPsaIdentification,
+  runCanCommandBatch, scanPsaEcus, sharedPsaDtcModel,
 } from '../dist/psa.mjs';
 import { diagnosticPinout } from '../dist/psa-view.mjs';
 
 const catalog = JSON.parse(readFileSync(new URL('../dist/psa/catalog.json', import.meta.url)));
+const c4 = catalog.vehicles.find(({ code }) => code === 'B7');
 const picasso2 = catalog.vehicles.find(({ code }) => code === 'B78');
 const phase2 = picasso2.variants.find(({ id }) => id === 'phase2');
 const abs = phase2.ecus.find(({ id }) => id === 'ABS');
@@ -125,22 +127,25 @@ test('raw UDS fault clearing uses the manual CAN route and brackets a single cle
   }
 });
 
-test('bundles both Picasso generations and the exact ECU routes from a pinned revision', () => {
+test('bundles live scan profiles and their documented ECU routes from a pinned revision', () => {
   assert.match(catalog.revision, /^[a-f0-9]{40}$/);
-  assert.deepEqual(catalog.vehicles.filter(({ variants }) => variants.some(({ scanAvailable }) => scanAvailable))
-    .map(({ code }) => code).sort(), ['B58', 'B78']);
+  assert.equal(catalog.vehicles.filter(({ variants }) => variants.some(({ scanAvailable }) => scanAvailable)).length, 36);
   assert.deepEqual(picasso2.variants.map(({ id }) => id), ['phase1', 'phase1_eco', 'phase2']);
   for (const variant of catalog.vehicles.flatMap(({ variants }) => variants).filter(({ scanAvailable }) => scanAvailable)) {
-    assert.ok(variant.ecus.some(({ id, models }) => id === 'ABS' && models.length), variant.id);
-    assert.ok(variant.ecus.some(({ id, models }) => id === 'BSI' && models.length), variant.id);
+    assert.ok(variant.ecus.some(({ models }) => models.length), variant.id);
     for (const ecu of variant.ecus) {
-      for (const { name, key } of ecu.models) {
-        const model = catalog.models[key];
-        assert.ok(ecu.modelNames.includes(name));
+      for (const link of ecu.models) {
+        const model = psaModelForRoute(catalog.models[link.key], link);
+        assert.ok(ecu.modelNames.includes(link.name));
         assert.match(model.probe, /^(22[0-9A-F]{4}|21[0-9A-F]{2})$/);
-      assert.ok(model.parameters.every(({ kind, source }) =>
-        ['live', 'identification', 'counter', 'other', 'config'].includes(kind) && /^(?:dids|lids)\/.+\.yml$/.test(source)));
+        assert.ok(model.parameters.every(({ kind, source }) =>
+          ['live', 'identification', 'counter', 'other', 'config'].includes(kind) && /^(?:dids|lids)\/.+\.yml$/.test(source)));
         assert.ok(!Object.hasOwn(model, 'security_access'));
+        if (link.scanRouteVersion === 7) {
+          assert.ok(ecu.networks.length);
+          assert.equal(model.clearDtcs, false);
+          assert.equal(model.identificationOnly, undefined);
+        }
       }
     }
   }
@@ -148,18 +153,36 @@ test('bundles both Picasso generations and the exact ECU routes from a pinned re
   assert.equal(esp.responseId, '68D');
 });
 
-test('bundles all pinned PSA-RE vehicle files and variants without widening live scan coverage', () => {
+test('bundles every pinned PSA-RE vehicle and explains unavailable scans', () => {
   assert.equal(new Set(catalog.vehicles.map(({ source }) => source)).size, 118);
   assert.equal(new Set(catalog.vehicles.map(({ code }) => code)).size, catalog.vehicles.length);
   const variants = catalog.vehicles.flatMap(({ variants }) => variants);
   assert.equal(variants.length, 155);
-  assert.equal(variants.filter(({ scanAvailable }) => scanAvailable).length, 4);
+  assert.equal(variants.filter(({ scanAvailable }) => scanAvailable).length, 59);
+  assert.equal(variants.filter(({ scanUnavailableReason }) => scanUnavailableReason === 'no-routes').length, 19);
+  assert.equal(variants.filter(({ scanUnavailableReason }) => scanUnavailableReason === 'unsupported-network').length, 77);
   assert.ok(variants.filter(({ scanAvailable }) => !scanAvailable).every(({ ecus }) =>
     ecus.every(({ models }) => models.length === 0)));
   const berlingo = catalog.vehicles.find(({ code }) => code === 'K9');
   assert.ok(berlingo.aliases.includes('Toyota Proace City'));
-  assert.ok(berlingo.variants[0].ecus.some(({ id }) => id === 'BSI'));
+  assert.ok(berlingo.variants.every(({ ecus }) => ecus.some(({ id, models }) => id === 'BSI' && models.length)));
+  assert.equal(catalog.vehicles.find(({ code }) => code === 'P5').variants[0].scanUnavailableReason, 'unsupported-network');
+  assert.equal(catalog.vehicles.find(({ code }) => code === 'C5').variants[0].scanUnavailableReason, 'no-routes');
   assert.equal(catalog.vehicles.find(({ code }) => code === 'TPV').variants[0].ecus.length, 0);
+});
+
+test('every enabled profile completes a read-only scan of its covered ECU groups with no replies', async () => {
+  for (const vehicle of catalog.vehicles) {
+    for (const variant of vehicle.variants.filter(({ scanAvailable }) => scanAvailable)) {
+      const session = adapter(new Map());
+      const checked = [];
+      await scanPsaEcus(session, variant, catalog.models, (id, result) => checked.push([id, result.state]),
+        { project: vehicle.code });
+      assert.deepEqual(checked, variant.ecus.filter(({ models }) => models.length).map(({ id }) => [id, 'no-reply']));
+      assert.ok(session.commands.every(command => /^(?:AT.*|21[0-9A-F]{2}|22[0-9A-F]{4}|100[13]|10C0|1081|8[12])$/.test(command)));
+      assert.equal(session.commands.at(-1), 'ATTP0');
+    }
+  }
 });
 
 test('bundles B78 Phase 2 extended selectors without changing the earlier profiles', () => {
@@ -478,8 +501,8 @@ test('KWP parameter batches use serialized single-byte keep-alive and close afte
 
 test('bundled KWP session profiles follow each vehicle network', () => {
   for (const vehicle of catalog.vehicles) for (const variant of vehicle.variants) for (const ecu of variant.ecus) {
-    for (const { key } of ecu.models) {
-      const model = catalog.models[key];
+    for (const link of ecu.models) {
+      const model = psaModelForRoute(catalog.models[link.key], link);
       if (model.protocol === 'KWP-PSA2000') {
         assert.equal(model.kwpSession, ecu.networks.length === 1 && ecu.networks[0] === 'HS' ? 'IS' : 'HAB');
       }
@@ -558,6 +581,29 @@ function identityCanFrames(responseId, data, selector) {
   }
   return frames.join('\r');
 }
+
+test('the C4 II B7 live scan checks its documented socket routes with read-only probes', async () => {
+  const [variant] = c4.variants;
+  assert.equal(variant.architecture, 'AEE2010.full');
+  assert.equal(variant.scanAvailable, true);
+  const session = adapter(new Map([
+    ['752/22F080', additionalIdentityReply('652', '9999999999', undefined, 0)],
+    ['6B3/81', '693 03 C1 00 00'],
+    ['6B3/82', '693 01 C2'],
+  ]));
+  const results = new Map();
+  await scanPsaEcus(session, variant, catalog.models, (id, result) => results.set(id, result), { project: c4.code });
+  assert.equal(results.size, 28);
+  assert.equal(results.get('BSI').state, 'detected');
+  assert.equal(results.get('FSE').state, 'detected');
+  assert.equal(results.get('ABS').state, 'no-reply');
+  assert.equal(results.has('CDPL'), false);
+  const parkingBrakeStart = session.commands.indexOf('ATSH6B3');
+  assert.deepEqual(session.commands.slice(parkingBrakeStart).filter(command => !command.startsWith('AT')).slice(0, 3),
+    ['81', '21FE', '82']);
+  assert.ok(session.commands.every(command => /^(?:AT.*|21[0-9A-F]{2}|22[0-9A-F]{4}|100[13]|10C0|1081|8[12])$/.test(command)));
+  assert.equal(session.commands.at(-1), 'ATTP0');
+});
 
 test('B78 BSI uses the secondary hardware reference already in its identification reply', async () => {
   const bsi = phase2.ecus.find(({ id }) => id === 'BSI');

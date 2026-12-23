@@ -32,9 +32,13 @@ Stethos inspired the project and documents a Bluefy-to-BLE adapter workflow that
 
 ## D-005. Use PSA-RE as the PSA message reference
 
-**Status** · Full PSA-RE vehicle catalog bundled. Live scan routes cover four C4 Picasso profiles. Hardware validation is pending.
+**Status** · Full PSA-RE vehicle catalog bundled. Live scan routes cover 59 variants across 36 vehicle groups. Hardware validation is pending for the additional profiles.
 
 Use pinned PSA-RE data for vehicle and ECU browsing offline. Enable live scans for profiles with bundled diagnostic routes. Scans use documented identification requests. [Pinned PSA-RE revision](https://github.com/prototux/PSA-RE/tree/67f7581e7622410efdbb29c7eda3b86982b9b450)
+
+Derive live scan coverage from the catalog for variants with a compatible 500 kbit/s CAN architecture, explicit ECU model assignments, and matching diagnostic socket addresses. The picker shows coverage within the variant’s inventory. Newly enabled routes support discovery and documented reads. Profile-specific route overrides and the permission to clear faults remain scoped to the established profiles. [Pinned architecture definitions](https://github.com/prototux/PSA-RE/blob/67f7581e7622410efdbb29c7eda3b86982b9b450/architectures.yml)
+
+Enable the C4 II B7 profile using its AEE2010.full network membership and the documented socket routes that match its listed ECU models. This provides 28 probeable groups within the shared B7 inventory. Vehicle pinout guidance is based on the architecture pending a B7 vehicle check. [Pinned B7 profile](https://github.com/prototux/PSA-RE/blob/67f7581e7622410efdbb29c7eda3b86982b9b450/cars/B7.yml)
 
 Bundle offline definitions for the six B78 Phase 2 responders with conflicting CAN IDs. The DiagBox report identifies the modules but omits their CAN headers. Keep both documented pairs visible and use a raw trace or a verified vehicle read to resolve the live routes.
 
@@ -82,7 +86,7 @@ Show **Connect via serial** when the browser exposes Web Serial. This supports p
 
 **Status** · Implemented and exercised with synthetic replies. Target-device validation is pending.
 
-The pinned PSA-RE `diag/protocols/KWP-PSA2000.yml` documents cabin session start/end as `10C0` / `1081`, CAN IS start/stop as `81` / `82`, and single-byte `3E` tester present. Bundle a `kwpSession` classification with each KWP model from its vehicle network membership: exclusively HS models use IS; cabin/gateway models use HAB. Reject conflicting classifications during generation. Do not select a session by CAN identifier or try the other network's command as a fallback.
+The pinned PSA-RE `diag/protocols/KWP-PSA2000.yml` documents cabin session start/end as `10C0` / `1081`, CAN IS start/stop as `81` / `82`, and single-byte `3E` tester present. Bundle a `kwpSession` classification from the ECU’s network membership on that vehicle. Exclusively HS ECUs use IS, and ECUs on cabin or gateway networks use HAB. Expanded coverage stores the classification on the vehicle’s route so shared model definitions can serve different networks.
 
 Every KWP scan probe, parameter batch, DTC read, and confirmed clear opens its session and validates the physically addressed positive reply first. Session start counts as an address response even when identification is unsupported; it does not confirm the model. Close an opened session before changing target or restoring generic OBD settings. Keep-alives run between requests after 900 ms idle, never concurrently with an outstanding reply. Long ECU replies and session timing still need hardware testing.
 

@@ -202,15 +202,14 @@ def resolve_model(root, chain, node, name)
   File.dirname(siblings.first).delete_prefix(File.join(root, '')) if siblings.length == 1
 end
 
-def build_variant(root, architectures, models, version, id, label, scan_enabled)
+def build_variant(root, architectures, models, definitions, version, id, label, established_profile: false)
   architecture = version.fetch('architecture')
   chain = architecture_chain(architectures, architecture)
-  if scan_enabled
-    bus = chain.lazy.map do |entry|
-      architectures.dig(*entry.split('.'), 'networks', 'HS', 'IS')
-    end.find(&:itself)
-    abort "Unexpected CAN bus for #{architecture}" unless bus&.values_at('protocol', 'bitrate') == ['CAN', 500]
-  end
+  bus = chain.lazy.map do |entry|
+    architectures.dig(*entry.split('.'), 'networks', 'HS', 'IS')
+  end.find(&:itself)
+  scan_enabled = bus&.values_at('protocol', 'bitrate') == ['CAN', 500]
+  abort "Unexpected CAN bus for #{architecture}" if established_profile && !scan_enabled
 
   nodes = chain.reverse_each.each_with_object({}) do |entry, merged|
     path = File.join(root, 'nodes', "#{entry}.yml")
@@ -219,7 +218,8 @@ def build_variant(root, architectures, models, version, id, label, scan_enabled)
   network_nodes = version.fetch('nodes', {})
   model_names_by_node = version.fetch('ecu_models', {})
   node_ids = network_nodes.values.flatten.uniq
-  node_ids |= model_names_by_node.keys unless scan_enabled
+  node_ids |= model_names_by_node.keys unless established_profile
+  b78_phase2 = established_profile && id == 'phase2' && architecture == 'AEE2010.ev'
   ecus = node_ids.map do |node|
     details = nodes.fetch(node, {})
     addresses = details.fetch('diag', {}).values_at('request_id', 'response_id')
@@ -227,15 +227,17 @@ def build_variant(root, architectures, models, version, id, label, scan_enabled)
     model_names = model_names_by_node.fetch(node, [])
     routes = []
     model_names.each do |name|
-      next unless scan_enabled && addresses.all? { |address| address.is_a?(Integer) && address.between?(0x100, 0x7ff) }
+      next unless scan_enabled && !networks.empty? &&
+                  addresses.all? { |address| address.is_a?(Integer) && address.between?(0x100, 0x7ff) }
 
-      verified_edc = id == 'phase2' && architecture == 'AEE2010.ev' && node == 'CMM' && name == 'EDC17C60'
+      verified_edc = b78_phase2 && node == 'CMM' && name == 'EDC17C60'
       path = verified_edc ? B78_PHASE2_EDC17C60 : resolve_model(root, chain, node, name)
       next unless path
 
       directory = File.join(root, path)
-      model = model_for(directory, path, addresses)
-      b78_phase2 = id == 'phase2' && architecture == 'AEE2010.ev'
+      model = definitions.fetch([path, addresses]) do |cache_key|
+        definitions[cache_key] = model_for(directory, path, addresses)
+      end
       gpc_route = b78_phase2 && B78_PHASE2_GPC_ROUTES[name]
       variant_evidence = b78_phase2 && B78_PHASE2_VARIANT_EVIDENCE[name]
       if gpc_route
@@ -264,21 +266,35 @@ def build_variant(root, architectures, models, version, id, label, scan_enabled)
 
           model = model.merge(scanRouteVersion: 3, requiresIdentification: true, clearDtcs: false)
         end
-        if model[:protocol] == 'KWP-PSA2000'
-          session = networks == ['HS'] ? 'IS' : 'HAB'
-          previous = models.dig(path, :kwpSession)
-          abort "Conflicting KWP session for #{path}" if previous && previous != session
-
-          model[:kwpSession] = session
-        end
-        models[path] = model
         link = { name: name, key: path }
+        if !established_profile
+          # A shared definition may carry a vehicle-specific override. Keep that route scoped to its original profile.
+          shared = models[path]
+          route_fields = %i[requestId responseId protocol probe]
+          next if shared && (shared[:scanRouteVersion] || shared.values_at(*route_fields) != model.values_at(*route_fields))
+
+          link.merge!(scanRouteVersion: 7, clearDtcs: false)
+        end
+        if model[:protocol] == 'KWP-PSA2000'
+          next unless established_profile || (networks - %w[HS LS LIN]).empty?
+
+          session = networks == ['HS'] ? 'IS' : 'HAB'
+          if established_profile
+            previous = models.dig(path, :kwpSession)
+            abort "Conflicting KWP session for #{path}" if previous && previous != session
+
+            model = model.merge(kwpSession: session)
+          else
+            link[:kwpSession] = session
+          end
+        end
+        models[path] ||= model
         link[:variantEvidence] = variant_evidence if variant_evidence
-        if id == 'phase2' && architecture == 'AEE2010.ev' && node == 'CMB' && name == 'CIROCCO'
+        if b78_phase2 && node == 'CMB' && name == 'CIROCCO'
           link[:equipmentReference] = B78_PHASE2_CIROCCO_REFERENCE
         end
         routes << link
-      elsif id == 'phase2' && architecture == 'AEE2010.ev' && B78_PHASE2_IDENTIFICATION_ROUTES.key?(name)
+      elsif b78_phase2 && B78_PHASE2_IDENTIFICATION_ROUTES.key?(name)
         reference = model_for(directory, path, nil)
         next unless reference
 
@@ -300,10 +316,12 @@ def build_variant(root, architectures, models, version, id, label, scan_enabled)
       modelNames: (model_names + routes.map { |route| route[:name] }).uniq, models: routes
     }.compact
   end
+  scan_available = ecus.any? { |ecu| !ecu[:models].empty? }
   {
     id: id, label: label, architecture: architecture, years: version['years'],
-    scanAvailable: ecus.any? { |ecu| !ecu[:models].empty? }, ecus: ecus
-  }
+    scanAvailable: scan_available,
+    scanUnavailableReason: (scan_enabled ? 'no-routes' : 'unsupported-network' unless scan_available), ecus: ecus
+  }.compact
 end
 
 BRAND_NAMES = {
@@ -325,26 +343,31 @@ end
 
 architectures = load_yaml(File.join(root, 'architectures.yml'))
 models = {}
-scan_profiles = {
+definitions = {}
+established_profiles = {
   'B5' => ['B58', 'Citroën C4 Picasso I / Grand C4 Picasso', { 'picasso' => 'Picasso' }],
+  'B7' => ['B7', 'Citroën C4 II', { 'all' => 'All versions' }],
   'B78' => ['B78', 'Citroën C4 Picasso II / Grand Picasso / SpaceTourer',
             { 'phase1' => 'Phase 1', 'phase1_eco' => 'Phase 1 (Eco, provisional in PSA-RE)', 'phase2' => 'Phase 2' }]
 }
-vehicles = Dir.glob(File.join(root, 'cars', '*.yml')).sort.flat_map do |file|
+vehicle_files = Dir.glob(File.join(root, 'cars', '*.yml')).sort_by do |file|
+  [established_profiles.key?(File.basename(file, '.yml')) ? 0 : 1, file]
+end
+vehicles = vehicle_files.flat_map do |file|
   project = File.basename(file, '.yml')
   source = "cars/#{project}.yml"
   car = load_yaml(file)
   codes = car.fetch('codes')
   variants = car.fetch('versions').dup
   entries = []
-  if scan_profiles.key?(project)
-    code, name, scan_variants = scan_profiles.fetch(project)
+  if established_profiles.key?(project)
+    code, name, scan_variants = established_profiles.fetch(project)
     aliases = project == 'B5' ? { code => codes.fetch(code) } : codes
     entries << {
       code: code, name: name, aliases: aliases.values.flatten.map { |alias_name| display_vehicle(alias_name) }.uniq,
       projectCodes: aliases.keys, source: source,
       variants: scan_variants.map do |id, label|
-        build_variant(root, architectures, models, variants.delete(id), id, label, true)
+        build_variant(root, architectures, models, definitions, variants.delete(id), id, label, established_profile: true)
       end
     }
     codes = codes.reject { |key, _| key == code } if project == 'B5'
@@ -354,7 +377,7 @@ vehicles = Dir.glob(File.join(root, 'cars', '*.yml')).sort.flat_map do |file|
     entries << {
       code: project, name: names.first, aliases: names, projectCodes: codes.keys, source: source,
       variants: variants.map do |id, version|
-        build_variant(root, architectures, models, version, id, display_variant(id), false)
+        build_variant(root, architectures, models, definitions, version, id, display_variant(id))
       end
     }
   end
